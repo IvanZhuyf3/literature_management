@@ -41,9 +41,10 @@ python -m lit track <author> [--download]
 
 ## 获取架构
 
-宿主 Agent 按目标库和 DOI 查重，缺条目时用浏览器的 Zotero Connector 保存。桌面 Zotero 保持运行。CLI 的 `import` 仍用于没有 Connector 的元数据导入。
+获取顺序是直连和 OA → Sci-Hub 待办 → 桌面 Chrome 的 Zotero Connector → 同一 Chrome 窗口里的桌面 Computer Use。已有核验过的 Zotero 附件时直接复用。尚无 Zotero 条目也会先尝试 OA，找到的 PDF 留待登记后挂载。CLI 的 `import` 仍用于没有 Connector 的元数据导入。
 
-- `lit/batch/quick.py` 编排直连下载、PDF 身份核验和挂载。`lit/download/quick_download.py` 串联 Crossref TDM、arXiv、OpenAlex 和 Unpaywall。OpenAlex 托管文件使用可选的 `OPENALEX_API_KEY`。直连未取得文件时，结果按顺序列出待处理的 Sci-Hub、Computer Use。
+- `lit/batch/quick.py` 编排直连下载、PDF 身份核验和挂载。`lit/download/quick_download.py` 串联 Crossref TDM、arXiv、OpenAlex 和 Unpaywall。OpenAlex 托管文件使用可选的 `OPENALEX_API_KEY`。直连未取得文件时，`pending_sources` 按顺序列出 `Sci-Hub`、`Zotero Connector`、`Computer Use`。已确认条目时跳过 Connector，Sci-Hub 作为待办交接。
+- `scripts/desktop-chrome.mjs` 提供 `acquireInDesktopChrome(sky, paper, options)`。Codex Windows 在 `node_repl` 加载 `@oai/sky` 和此绝对文件 URL 模块。可用 `inspectOnly` 检查页面和 Connector，`windowId` 重用原窗口。URL 不含 DOI 时，传入可信元数据中的 `title`。适配器处理 Connector 并报告后续阶段。`attach_saved_pdf` 交给 `lit attach --pdf`，`needs_computer_use` 交给同一桌面窗口。
 - `lit/batch/attach.py` 返回浏览器交接，或验证并挂载 `--pdf` 指定的文件。`lit/core/pdf_identity.py` 检查文件与 DOI、标题。`lit/core/zotero_local.py` 校验目标 Zotero 库和本地附件文件。附件记录缺少文件时保留待处理状态。
 - `lit/batch/common.py` 为 `quick` 遍历 collection 并调用单篇流程，继承 `lit stop` 的停止信号。`lit/cli.py` 的 JSON 输出提供逐篇状态和下一步所需数据。
 - `lit/download/engine.py`、旧 Sci-Hub CDP 实现及 `publisher/` 是历史实现。正常入口通过宿主浏览器交接获取 PDF。原 `start_browser.bat` 和 `python main.py` 的下载入口已退役。
@@ -53,12 +54,13 @@ python -m lit track <author> [--download]
 
 - 在 Windows 使用 `setup.bat` 安装依赖，`run.bat` 从项目虚拟环境运行。经 Bash 执行 Python 时设置 `PYTHONIOENCODING=utf-8`。
 - `lit/core/config.py` 加载配置，`config.yaml.example` 记录可选项。凭据通过环境变量或本机配置提供。
-- 宿主浏览器按页面已有授权获取全文。CLI 接手本次取得的本地文件，挂载前检查原条目和文件身份。
+- 桌面 Computer Use 按页面现有访问权限获取全文，分别检查直接下载和进入 PDF 阅读器两条分支。CLI 接手本次完成的本地文件，挂载前检查条目和文件身份。
 
 ## 关键 Gotchas
 
 - `lit.core.zotero.delete_item()`：必须先 `fetch` item 拿 version info 再删（pyzotero 要求）
 - Zotero Desktop API 返回 403 时，先核对桌面端是否开启本地 API。写入使用单独授权的 `LIT_ZOTERO_LOCAL_API_KEY`。
+- `libraryChecked` 只在核对目标库后设置。Local API 无法查询时，仅在运行中的 Zotero 目标库手动按 DOI 确认无条目后设置 `verifiedMissing`。人机验证交给用户在原窗口完成，用原 `windowId` 恢复。Connector 已点击后用 `afterConnector` 和原 `windowId` 轮询，避免重复点击。
 - Connector 保存以及 `--pdf` 挂载都以对应条目和有实际文件的附件为完成条件。
 
 ## TODO / Ideas（未排期）

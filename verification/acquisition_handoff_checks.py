@@ -17,7 +17,7 @@ from lit.batch import attach, common, quick
 from lit.core.pdf_identity import verify_pdf
 from lit.core.zotero_local import LocalPDF, LocalZotero, ZoteroLocalError, ZoteroLocalUnavailable
 from lit.discover import import_ref, tracker
-from lit.download import quick_download
+from lit.download import crossref_tdm, quick_download
 from lit.download.quick_download import QuickDownloadResult
 
 
@@ -95,6 +95,13 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.assertIn("DOI mismatch", state["error"])
         self.local.attach_pdf.assert_not_called()
 
+    def test_attach_reports_unavailable_lookup_without_claiming_the_item_is_missing(self):
+        self.local.find_by_doi.side_effect = ZoteroLocalUnavailable("Desktop API disabled")
+        state = attach.run_single(DOI)
+        self.assertEqual(state["status"], "failed")
+        self.assertEqual(state["metadata_status"], "unavailable")
+        self.local.attach_pdf.assert_not_called()
+
     def test_html_is_rejected_and_valid_pdf_is_forwarded(self):
         state = attach.run_single(DOI, ITEM_KEY, pdf_path=self.invalid_pdf)
         self.assertEqual(state["status"], "failed")
@@ -113,6 +120,29 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         path = self.valid_pdf.with_name("wrapped-title.pdf")
         write_pdf_fixture(path, "", title="A Four-\nDimensional Design Framework")
         self.assertIsNone(verify_pdf(path, DOI, "A Four-Dimensional Design Framework"))
+
+    def test_quick_reuses_crossref_title_for_an_oa_pdf_without_a_doi(self):
+        self.local.find_by_doi.return_value = None
+        title = "An Open Access Acquisition Example"
+        path = self.valid_pdf.with_name("title-only-oa.pdf")
+        write_pdf_fixture(path, "", title=title)
+        response = Mock()
+        response.json.return_value = {"message": {"DOI": DOI, "title": [title]}}
+
+        def openalex(_doi, *, accept_pdf):
+            self.assertTrue(accept_pdf(path))
+            return quick_download.OpenAccessResult(path, "OpenAlex OA", lookup_succeeded=True)
+
+        with (
+            patch.object(crossref_tdm.requests, "get", return_value=response) as query,
+            patch.object(quick_download, "_METHODS", (("Crossref TDM", crossref_tdm.try_crossref_tdm),)),
+            patch.object(quick_download, "try_openalex", side_effect=openalex),
+        ):
+            result = quick.run_single(DOI)
+        self.assertEqual(result["status"], "attachment_pending")
+        self.assertEqual(result["title"], title)
+        self.assertEqual(result["pending_sources"], ("Zotero Connector",))
+        query.assert_called_once()
 
     def test_existing_pdf_and_missing_file_have_distinct_states(self):
         self.local.inspect_pdf.return_value = LocalPDF(ATTACHMENT_KEY, self.valid_pdf)
@@ -179,6 +209,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
             **attach.browser_handoff(DOI, ITEM_KEY),
             "status": "attachment_pending",
             "pdf_path": "retained.pdf",
+            "pending_sources": ["Zotero Connector"],
             "error": "Zotero still needs authorization.",
         }
         stdout = StringIO()
@@ -190,6 +221,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
             cli.main()
         self.assertIn("retained.pdf", stdout.getvalue())
         self.assertIn("Zotero still needs authorization.", stdout.getvalue())
+        self.assertIn("Zotero Connector", stdout.getvalue())
 
     def test_tracker_script_emits_pending_work_without_a_browser(self):
         outcome = {**attach.browser_handoff(DOI, ITEM_KEY), "landing_urls": [OA_URL]}
@@ -245,7 +277,49 @@ class AcquisitionHandoffChecks(unittest.TestCase):
             result = quick.run_single(DOI)
         self.assertEqual(result["status"], "attachment_pending")
         self.assertEqual(result["pdf_path"], str(self.valid_pdf))
+        self.assertEqual(result["metadata_status"], "unavailable")
+        self.assertEqual(result["pending_sources"], ("Zotero Connector",))
         self.assertIn("Desktop API", result["error"])
+        self.local.attach_pdf.assert_not_called()
+
+    def test_quick_downloads_before_registration_and_keeps_validated_pdf(self):
+        self.local.find_by_doi.return_value = None
+        retrieve = Mock(return_value=self.valid_pdf)
+        with patch.object(quick_download, "_METHODS", (("direct", retrieve),)):
+            result = quick.run_single(DOI)
+        retrieve.assert_called_once_with(DOI, year=None)
+        self.assertEqual(result["status"], "attachment_pending")
+        self.assertEqual(result["metadata_status"], "missing")
+        self.assertIsNone(result["item_key"])
+        self.assertEqual(result["pdf_path"], str(self.valid_pdf))
+        self.assertEqual(result["pending_sources"], ("Zotero Connector",))
+        self.local.inspect_pdf.assert_not_called()
+        self.local.attach_pdf.assert_not_called()
+
+    def test_quick_miss_with_no_item_reports_all_pending_stages_in_order(self):
+        self.local.find_by_doi.return_value = None
+        oa_result = quick_download.OpenAccessResult(landing_urls=(OA_URL,), lookup_succeeded=True)
+        with (
+            patch.object(quick_download, "_METHODS", ()),
+            patch.object(quick_download, "_retrieve_oa", return_value=oa_result) as retrieve,
+        ):
+            result = quick.run_single(DOI)
+        retrieve.assert_called_once()
+        self.assertEqual(result["status"], "needs_browser")
+        self.assertEqual(result["metadata_status"], "missing")
+        self.assertEqual(result["pending_sources"], ("Sci-Hub", "Zotero Connector", "Computer Use"))
+        self.assertEqual(result["landing_urls"], (OA_URL,))
+        self.local.attach_pdf.assert_not_called()
+
+    def test_quick_reuses_verified_existing_pdf_without_downloading(self):
+        self.local.inspect_pdf.return_value = LocalPDF(ATTACHMENT_KEY, self.valid_pdf)
+        with patch.object(quick, "run_with_details") as retrieve:
+            result = quick.run_single(DOI)
+        self.assertEqual(result["status"], "already_has")
+        self.assertEqual(result["metadata_status"], "present")
+        self.assertEqual(result["att_key"], ATTACHMENT_KEY)
+        self.assertEqual(result["pdf_path"], str(self.valid_pdf))
+        retrieve.assert_not_called()
         self.local.attach_pdf.assert_not_called()
 
     def test_quick_does_not_fall_back_to_web_on_doi_conflict(self):
@@ -262,7 +336,9 @@ class AcquisitionHandoffChecks(unittest.TestCase):
             {"key": ITEM_KEY, "data": {"itemType": "journalArticle", "DOI": DOI}},
         ]
         self.local.resolve_local_pdf.return_value = None
-        found = QuickDownloadResult(landing_urls=(OA_URL,), pending_sources=("Sci-Hub", "Computer Use"))
+        found = QuickDownloadResult(
+            landing_urls=(OA_URL,), pending_sources=("Sci-Hub", "Zotero Connector", "Computer Use"),
+        )
         with (patch.object(quick, "run_with_details", return_value=found),
               patch.object(common, "_write_pid"), patch.object(common, "_clear_pid"),
               patch.object(common, "_clear_stop_file"), patch.object(common, "_check_stop_file", return_value=False)):

@@ -19,6 +19,9 @@ from lit.download.unpaywall import try_unpaywall_with_details
 logger = logging.getLogger(__name__)
 console = Console(stderr=True)
 
+CONNECTOR_STAGE = "Zotero Connector"
+BROWSER_HANDOFF_STAGES = ("Sci-Hub", CONNECTOR_STAGE, "Computer Use")
+
 _METHODS: tuple[tuple[str, Callable[..., Path | None]], ...] = (
     ("Crossref TDM", try_crossref_tdm),
     ("arXiv", try_preprint),
@@ -58,6 +61,7 @@ def run_with_details(
     year: str | int | None = None,
     *,
     accept_pdf: Callable[[Path], bool] | None = None,
+    report_title: Callable[[str], None] | None = None,
 ) -> QuickDownloadResult:
     """Return a downloaded PDF or the ordered sources for a browser handoff."""
     doi = _strip_doi_prefix(doi)
@@ -68,8 +72,8 @@ def run_with_details(
     for name, download in _METHODS:
         console.print(f"[dim]  quick_download: trying {name}...[/dim]")
         try:
-            if download is try_crossref_tdm and accept_pdf:
-                pdf_path = download(doi, year=year, accept_pdf=accept_pdf)
+            if download is try_crossref_tdm and (accept_pdf or report_title):
+                pdf_path = download(doi, year=year, accept_pdf=accept_pdf, report_title=report_title)
             else:
                 pdf_path = download(doi, year=year)
         except Exception as exc:
@@ -93,5 +97,5 @@ def run_with_details(
     return QuickDownloadResult(
         landing_urls=result.landing_urls,
         doi_url=doi_url,
-        pending_sources=("Sci-Hub", "Computer Use"),
+        pending_sources=BROWSER_HANDOFF_STAGES,
     )

@@ -37,6 +37,7 @@ def try_crossref_tdm(
     year: str | int | None = None,
     *,
     accept_pdf: Callable[[Path], bool] | None = None,
+    report_title: Callable[[str], None] | None = None,
 ) -> Path | None:
     """Query Crossref for TDM (full-text) PDF links and download.
 
@@ -63,6 +64,9 @@ def try_crossref_tdm(
         return None
 
     message = data.get("message", {})
+    titles = message.get("title") or []
+    if report_title and titles and isinstance(titles[0], str) and (message.get("DOI") or "").casefold() == doi.casefold():
+        report_title(titles[0])
     links = message.get("link") or []
 
     if not links:

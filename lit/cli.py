@@ -147,11 +147,11 @@ def _print_attachment_result(result: dict) -> None:
         for url in result.get("landing_urls") or ():
             if url != result["url"]:
                 console.print(f"  {url}", markup=False)
-        if pending_sources := result.get("pending_sources"):
-            console.print(f"待处理渠道  {' → '.join(pending_sources)}", markup=False)
     elif status == "attachment_pending":
         if result.get("att_key"):
             console.print(f"Zotero 附件待确认  {doi}", markup=False)
+        elif result.get("metadata_status") == "missing":
+            console.print(f"PDF 已保存，待登记 Zotero 条目  {doi}", markup=False)
         else:
             console.print(f"PDF 待挂载  {doi}", markup=False)
     elif status == "not_in_zotero":
@@ -163,6 +163,8 @@ def _print_attachment_result(result: dict) -> None:
         console.print(f"✓ 已挂载到 Zotero  {result['att_key']}", markup=False)
     else:
         console.print(f"处理 {doi} 失败。{result.get('error', '')}", markup=False)
+    if status in ("needs_browser", "attachment_pending") and (pending_sources := result.get("pending_sources")):
+        console.print(f"待处理渠道  {' → '.join(pending_sources)}", markup=False)
     if status in ("needs_browser", "attachment_pending") and result.get("error"):
         console.print(result["error"], markup=False)
     if status in ("attachment_pending", "failed") and result.get("pdf_path"):

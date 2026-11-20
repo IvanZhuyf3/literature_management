@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from lit.core.pdf_identity import verify_pdf
-from lit.core.zotero_local import LocalZotero, ZoteroLocalError, is_pdf_file
+from lit.core.zotero_local import LocalZotero, ZoteroLocalError, ZoteroLocalUnavailable, is_pdf_file
 
 
 def browser_handoff(doi: str, item_key: str | None) -> dict:
@@ -74,6 +74,8 @@ def run_single(
         if item_key is not None:
             item = local.check_item(item_key, doi)
             title = item["data"].get("title") or ""
+    except ZoteroLocalUnavailable as exc:
+        return {**browser_handoff(doi, item_key), "status": "failed", "metadata_status": "unavailable", "error": str(exc)}
     except ZoteroLocalError as exc:
         return {**browser_handoff(doi, item_key), "status": "failed", "error": str(exc)}
 

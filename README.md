@@ -1,6 +1,6 @@
 # Literature Management
 
-学术文献一站式工具：**注册元数据** → **下载 PDF** → **挂载到 Zotero** → **解析全文** → **生成消化报告**。
+个人论文管理工具。先获取全文，再按需登记 Zotero 条目、挂载 PDF、解析全文和生成消化报告。
 
 用于个人 Zotero 文献管理。CLI 可独立使用，支持浏览器操作的 Agent 可以接手资料入库和 PDF 获取。
 
@@ -34,13 +34,27 @@ Windows 启动脚本使用 `uv` 管理 Python 3.12。虚拟环境在 `%USERPROFI
 
 ## 论文获取
 
-先按 DOI 检查目标 Zotero 库。已有主文 PDF 时直接复用，缺条目时打开论文页面，通过 Zotero Connector 保存。Zotero 桌面端需要保持打开。使用工具栏或该浏览器已验证的扩展快捷键，完成后核对条目和附件。无浏览器任务可以使用 `lit import` 注册元数据。
-
-1. `lit quick` 尝试 Crossref 提供的全文链接、arXiv 和 OpenAlex 的 OA 链接。配置 `OPENALEX_API_KEY` 后也可取 OpenAlex 托管 PDF。Unpaywall 作为可选的 OA 查询回退。
-2. 直连未找到可用 PDF 时，默认返回 `Sci-Hub`、`Computer Use` 两个待办阶段。CLI 报告顺序和 DOI，由宿主判断哪些渠道可执行。旧 Sci-Hub CDP 实现不再由 `quick` 启动。
-3. 使用隔离的宿主浏览器，操作当前会话有权访问的出版商页面。下载完成后把本次取得的文件路径交给 `lit attach --pdf`。遇到身份验证或无法访问时保留状态，方便后续补齐。
+1. **直连和 OA。** 先运行 `lit quick <DOI> --json`。已有核验通过的 Zotero 附件时直接复用，否则尝试 Crossref 全文链接、arXiv 和 OpenAlex。配置 `OPENALEX_API_KEY` 后也可取 OpenAlex 托管 PDF。OpenAlex 查询失败时可用 Unpaywall 回退。若 Zotero 条目尚未登记，`quick` 保留已核验的文件路径，待后续挂载。
+2. **Sci-Hub 待办。** 直连未取得 PDF 时，`pending_sources` 依次报告 `Sci-Hub`、`Zotero Connector`、`Computer Use`。已有核验过的条目时跳过 Connector。Sci-Hub 只作为有序待办报告，旧镜像下载模块已退役。
+3. **桌面 Chrome Connector。** 保持 Zotero 桌面端打开，在目标库按 DOI 查重，然后使用装有 Zotero Connector 的桌面 Chrome。候选页面和文章身份核对后，适配器可点击 Chrome 工具栏中的条目保存按钮。已有条目时复用。直连阶段已保留文件时，保存完条目后先确认 Connector 是否已附带 PDF，其余情况用 `lit attach <DOI> --pdf <path> --json` 挂载保留的文件。
+4. **桌面 Computer Use。** 仍缺 PDF 时，在同一个桌面 Chrome 窗口用当前会话的访问权限下载主文。网页按钮可能直接产生下载，也可能打开 PDF 阅读器。按实际结果继续，从 Chrome 下载记录确认新文件，再交给 `lit attach --pdf` 核验并挂载。
 
 批处理可对 collection 运行 `quick --json`，再按各条的状态继续。`attached` 和 `already_has` 表示确认了附件。`attachment_pending` 保留有待同步的附件或已下载文件，`needs_browser` 表示仍需浏览器取得 PDF。逐家出版商维护的接口已退出正常运行流程，相关源码保留用于追溯。
+
+## Codex Windows 桌面 Chrome
+
+在 Codex 的 `node_repl` 中加载 `@oai/sky` 和 [桌面 Chrome 适配器](scripts/desktop-chrome.mjs)。把 `quick --json` 的单篇结果作为 `paper`。例如，先检查可用页面和 Connector 按钮。
+
+```js
+const { sky } = await import("@oai/sky");
+const { pathToFileURL } = await import("node:url");
+const { acquireInDesktopChrome } = await import(
+  pathToFileURL(String.raw`<仓库的绝对路径>\scripts\desktop-chrome.mjs`).href
+);
+const browserStep = await acquireInDesktopChrome(sky, paper, { inspectOnly: true });
+```
+
+如果出版商页面的实际 URL 没有 DOI，适配器用 `quick` 返回的 Zotero 或 Crossref 题名核对页面，也可以传入核对过的 `title`。`profileDirectory` 可指定装有 Connector 的 Chrome 配置。使用 `windowId` 复用返回的 `window_id`。遇到人机验证，交接给用户在原窗口完成，之后用同一个 `windowId` 恢复。`libraryChecked: true` 表示已检查目标 Zotero 库。仅当本地 API 无法查询且已在运行中的 Zotero 目标库手工确认 DOI 不存在时，才加 `verifiedMissing: true`。Connector 已点击、正在等待结果时，用 `afterConnector: true` 和原 `windowId` 只轮询结果。完整状态说明见 [SKILL.md](SKILL.md)。
 
 ## 论文追踪系统
 
@@ -73,6 +87,7 @@ lit build-affiliations <author>      # OpenAlex 年度 institution 数据
 │   ├── digest/             # 文献消化模板 + 解析
 │   └── maintain.py         # 健康检查
 ├── publisher/              # 已退役的出版商适配器
+├── scripts/desktop-chrome.mjs  # Windows 桌面 Chrome 的 Zotero Connector 交接
 ├── references/             # 架构文档（25 篇）
 ├── debug/                  # 调试/批量脚本
 ├── config.yaml.example     # 配置模板
@@ -82,7 +97,7 @@ lit build-affiliations <author>      # OpenAlex 年度 institution 数据
 
 ## 前置要求
 
-- **Windows** 启动脚本和 **Python 3.12**。浏览器获取可使用 Agent 所连接的隔离浏览器。
+- **Windows** 启动脚本和 **Python 3.12**。Codex 的浏览器阶段使用带 Connector 的桌面 Chrome 和 Windows Computer Use。
 - **Zotero 10** 桌面端、本地 API 与浏览器 Connector。机构期刊沿用浏览器已有访问权限。
 - **MinerU** API token（PDF 解析用，[mineru.net](https://mineru.net) 免费注册）
 

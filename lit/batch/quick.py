@@ -11,7 +11,7 @@ from lit.core import zotero as zot
 from lit.core.crossref import _strip_doi_prefix
 from lit.core.pdf_identity import verify_pdf
 from lit.core.zotero_local import LocalZotero, ZoteroLocalError, ZoteroLocalUnavailable
-from lit.download.quick_download import run_with_details
+from lit.download.quick_download import CONNECTOR_STAGE, run_with_details
 
 
 def _web_pdf_path(item_key: str) -> tuple[str | None, Path | None]:
@@ -30,11 +30,15 @@ def _web_pdf_path(item_key: str) -> tuple[str | None, Path | None]:
                 return child_key, path
     return pending_key, None
 
+
 def run_single(doi: str, item_key: str | None = None) -> dict:
     """Return a verified attachment, a local file awaiting attachment, or a handoff."""
     doi = _strip_doi_prefix(unquote(doi)).strip().casefold()
-    result = {"doi": doi, "item_key": item_key, "att_key": None,
+    result = {"doi": doi, "item_key": None, "att_key": None,
               "url": f"https://doi.org/{quote(doi, safe='/')}"}
+    requested_item_key = item_key
+    verified_item_key = None
+    metadata_status = "unavailable"
     library = None
     use_web = False
     lookup_error = None
@@ -42,35 +46,45 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
     title = ""
 
     try:
-        library = LocalZotero.from_config()
-        item_key = item_key or library.find_by_doi(doi)
-        if not item_key:
-            return {**result, "status": "not_in_zotero"}
-        item = library.check_item(item_key, doi)
-        title = item.get("data", item).get("title", "")
-        existing = library.inspect_pdf(item_key)
-        if existing:
-            existing_key, existing_path = existing.attachment_key, existing.path
+        local = LocalZotero.from_config()
+        item_key = requested_item_key or local.find_by_doi(doi)
+        if item_key:
+            item = local.check_item(item_key, doi)
+            verified_item_key = item_key
+            metadata_status = "present"
+            title = item.get("data", item).get("title") or ""
+            existing = local.inspect_pdf(item_key)
+            if existing:
+                existing_key, existing_path = existing.attachment_key, existing.path
+            library = local
+        else:
+            metadata_status = "missing"
     except ZoteroLocalUnavailable as exc:
         lookup_error = str(exc)
-        library = None
         if config.has_web_credentials():
             try:
-                item_key = item_key or zot.find_by_doi(doi)
+                item_key = requested_item_key or zot.find_by_doi(doi)
                 item = zot.fetch_item(item_key) if item_key else None
                 data = (item or {}).get("data", {})
-                if not item or data.get("deleted") or (data.get("DOI") or "").strip().casefold() != doi:
-                    return {**result, "status": "not_in_zotero", "error": lookup_error}
-                title = data.get("title", "")
-                use_web = True
-                existing_key, existing_path = _web_pdf_path(item_key)
+                web_doi = _strip_doi_prefix(unquote(data.get("DOI") or "")).strip().casefold()
+                if item and not data.get("deleted") and web_doi == doi:
+                    verified_item_key = item_key
+                    metadata_status = "present"
+                    title = data.get("title") or ""
+                    existing_key, existing_path = _web_pdf_path(item_key)
+                    use_web = True
+                    lookup_error = None
+                elif item and requested_item_key:
+                    return {**result, "status": "failed", "metadata_status": "unavailable",
+                            "error": "The requested Zotero item does not match the DOI in the target library."}
             except Exception as exc:
                 lookup_error = f"Zotero Web API lookup failed ({type(exc).__name__})."
-                use_web = False
     except ZoteroLocalError as exc:
-        return {**result, "status": "failed", "error": str(exc)}
+        return {**result, "status": "failed", "metadata_status": metadata_status, "error": str(exc)}
 
-    result.update(item_key=item_key, att_key=existing_key)
+    result.update(item_key=verified_item_key, att_key=existing_key, metadata_status=metadata_status)
+    if title:
+        result["title"] = title
     if existing_path:
         error = verify_pdf(existing_path, doi, title)
         if error:
@@ -83,9 +97,17 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
         checked_paths[path] = verify_pdf(path, doi, title)
         return checked_paths[path] is None
 
-    found = run_with_details(doi, accept_pdf=accept_pdf)
+    def use_crossref_title(value: str) -> None:
+        nonlocal title
+        title = value
+        result["title"] = title
+
+    found = run_with_details(doi, accept_pdf=accept_pdf, report_title=use_crossref_title if not title else None)
+    pending_sources = found.pending_sources
+    if verified_item_key:
+        pending_sources = tuple(source for source in pending_sources if source != CONNECTOR_STAGE)
     result.update(source=found.source, version=found.version, landing_urls=found.landing_urls,
-                  pending_sources=found.pending_sources)
+                  pending_sources=pending_sources)
     rejected = [{"pdf_path": str(path), "error": reason} for path, reason in checked_paths.items() if reason]
     if rejected:
         result["rejected_pdfs"] = rejected
@@ -99,13 +121,19 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
     error = checked_paths[found.pdf_path] if found.pdf_path in checked_paths else verify_pdf(found.pdf_path, doi, title)
     if error:
         return {**result, "status": "failed", "error": error}
+    if not verified_item_key:
+        result.update(status="attachment_pending", pending_sources=(CONNECTOR_STAGE,))
+        if lookup_error:
+            result["error"] = lookup_error
+        return result
+
     try:
         if library:
-            attachment_key = library.attach_pdf(item_key, found.pdf_path)
+            attachment_key = library.attach_pdf(verified_item_key, found.pdf_path)
             return {**result, "status": "attached", "att_key": attachment_key}
         if use_web:
-            attachment_key = zot.attach_pdf(item_key, found.pdf_path, strict=True)
-            resolved_key, resolved_path = _web_pdf_path(item_key)
+            attachment_key = zot.attach_pdf(verified_item_key, found.pdf_path, strict=True)
+            resolved_key, resolved_path = _web_pdf_path(verified_item_key)
             if attachment_key == resolved_key and resolved_path and not verify_pdf(resolved_path, doi, title):
                 return {**result, "status": "attached", "att_key": attachment_key}
             result["att_key"] = attachment_key or existing_key
