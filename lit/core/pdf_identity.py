@@ -50,6 +50,8 @@ def verify_pdf(path: Path, doi: str, title: str = "") -> str | None:
     front_pages = [_BODY_START.split(page, maxsplit=1)[0][:2500] for page in leading_pages]
     normalized_text = _normalize_text("\n".join(front_pages))
     target_title = _normalize_text(title)
+    # A line-end hyphen can be part of a compound word or just PDF word wrapping.
+    title_characters = target_title.replace(" ", "")
     title_position = normalized_text.find(target_title) if target_title else -1
     first_text = normalized_text[:min(240, title_position if title_position > 0 else 240)]
     early_supplement = _SUPPLEMENT.search(first_text) if title_position > 0 else _SUPPLEMENT.match(first_text)
@@ -58,7 +60,8 @@ def verify_pdf(path: Path, doi: str, title: str = "") -> str | None:
 
     target_doi = _normalize_doi(doi)
     title_matches = len(target_title) >= 12 and (
-        target_title == _normalize_text(metadata_title) or title_position >= 0
+        title_characters == _normalize_text(metadata_title).replace(" ", "")
+        or title_characters in normalized_text.replace(" ", "")
     )
     if target_doi:
         explicit_dois = {_normalize_doi(value) for value in _LABELLED_DOI.findall(front_pages[0])}

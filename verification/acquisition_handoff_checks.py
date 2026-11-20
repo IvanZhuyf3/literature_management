@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 
 from lit import cli
 from lit.batch import attach, common, quick
+from lit.core.pdf_identity import verify_pdf
 from lit.core.zotero_local import LocalPDF, LocalZotero, ZoteroLocalError, ZoteroLocalUnavailable
 from lit.discover import import_ref, tracker
 from lit.download import quick_download
@@ -27,10 +28,14 @@ OA_URL = "https://repository.example.org/article/123"
 REPO = Path(__file__).resolve().parent.parent
 
 
-def write_pdf_fixture(path: Path, doi: str) -> None:
+def write_pdf_fixture(path: Path, doi: str, *, title: str = "") -> None:
     """Write a small, structurally valid one-page PDF."""
     pdf = bytearray(b"%PDF-1.4\n")
-    content = f"BT /F1 9 Tf 12 90 Td (DOI: {doi}) Tj ET\n".encode()
+    text_lines = title.splitlines()
+    if doi:
+        text_lines.append(f"DOI: {doi}")
+    text_commands = " T* ".join(f"({line}) Tj" for line in text_lines)
+    content = f"BT /F1 9 Tf 12 90 Td 12 TL {text_commands} ET\n".encode()
     objects = [
         b"<</Type /Catalog /Pages 2 0 R>>",
         b"<</Type /Pages /Count 1 /Kids [3 0 R]>>",
@@ -103,6 +108,11 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         state = attach.run_single(DOI, ITEM_KEY, pdf_path=self.mismatched_pdf)
         self.assertEqual(state["status"], "failed")
         self.local.attach_pdf.assert_not_called()
+
+    def test_pdf_title_with_a_wrapped_hyphenated_word_matches(self):
+        path = self.valid_pdf.with_name("wrapped-title.pdf")
+        write_pdf_fixture(path, "", title="A Four-\nDimensional Design Framework")
+        self.assertIsNone(verify_pdf(path, DOI, "A Four-Dimensional Design Framework"))
 
     def test_existing_pdf_and_missing_file_have_distinct_states(self):
         self.local.inspect_pdf.return_value = LocalPDF(ATTACHMENT_KEY, self.valid_pdf)
