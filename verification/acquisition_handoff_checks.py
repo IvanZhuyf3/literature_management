@@ -182,7 +182,9 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         path = self.valid_pdf.with_name("title-only-oa.pdf")
         write_pdf_fixture(path, "", title=title)
         response = Mock()
-        response.json.return_value = {"message": {"DOI": DOI, "title": [title]}}
+        response.json.return_value = {"message": {
+            "DOI": DOI, "title": [title], "published-online": {"date-parts": [[2020, 6]]},
+        }}
 
         def openalex(_doi, *, accept_pdf):
             self.assertTrue(accept_pdf(path))
@@ -196,6 +198,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
             result = quick.run_single(DOI)
         self.assertEqual(result["status"], "attachment_pending")
         self.assertEqual(result["title"], title)
+        self.assertEqual(result["publication_year"], 2020)
         self.assertEqual(result["pending_sources"], ("Zotero Connector",))
         query.assert_called_once()
 
@@ -351,7 +354,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.local.inspect_pdf.assert_not_called()
         self.local.attach_pdf.assert_not_called()
 
-    def test_quick_miss_with_no_item_reports_all_pending_stages_in_order(self):
+    def test_quick_miss_with_unknown_year_omits_year_limited_stage(self):
         self.local.find_by_doi.return_value = None
         oa_result = quick_download.OpenAccessResult(landing_urls=(OA_URL,), lookup_succeeded=True)
         with (
@@ -362,9 +365,59 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         retrieve.assert_called_once()
         self.assertEqual(result["status"], "needs_browser")
         self.assertEqual(result["metadata_status"], "missing")
-        self.assertEqual(result["pending_sources"], ("Sci-Hub", "Zotero Connector", "Computer Use"))
+        self.assertIsNone(result["publication_year"])
+        self.assertEqual(result["publication_year_status"], "unknown")
+        self.assertEqual(result["pending_sources"], ("Zotero Connector", "Computer Use"))
         self.assertEqual(result["landing_urls"], (OA_URL,))
         self.local.attach_pdf.assert_not_called()
+
+    def test_quick_uses_exact_crossref_doi_and_strict_publication_cutoff(self):
+        self.local.find_by_doi.return_value = None
+        cases = (
+            (DOI, {"published-print": 2020, "published-online": 2019}, 2020, "known", True),
+            (DOI, {"published-print": 2021}, 2021, "known", False),
+            (DOI, {"issued": 2022}, 2022, "known", False),
+            (DOI, {"published-print": 2021, "published-online": 2020}, None, "conflicting", False),
+            (DOI + "-other", {"published-print": 2020}, None, "unknown", False),
+            (DOI, {"issued": "unknown"}, None, "unknown", False),
+        )
+        oa_miss = quick_download.OpenAccessResult(lookup_succeeded=True)
+        for metadata_doi, dates, year, status, eligible in cases:
+            with self.subTest(metadata_doi=metadata_doi, publication_dates=dates):
+                message = {"DOI": metadata_doi}
+                for field, value in dates.items():
+                    message[field] = {"date-parts": [[value]]}
+                response = Mock()
+                response.json.return_value = {"message": message}
+                with (
+                    patch.object(crossref_tdm.requests, "get", return_value=response) as query,
+                    patch.object(quick_download, "_METHODS", (("Crossref TDM", crossref_tdm.try_crossref_tdm),)),
+                    patch.object(quick_download, "_retrieve_oa", return_value=oa_miss),
+                ):
+                    result = quick.run_single(DOI)
+                query.assert_called_once()
+                self.assertEqual(result["publication_year"], year)
+                self.assertEqual(result["publication_year_status"], status)
+                stages = ("Sci-Hub", "Zotero Connector", "Computer Use") if eligible else (
+                    "Zotero Connector", "Computer Use",
+                )
+                self.assertEqual(result["pending_sources"], stages)
+
+    def test_quick_omits_stage_when_zotero_and_crossref_disagree_across_cutoff(self):
+        self.local.check_item.return_value = {"data": {"DOI": DOI, "date": "December 2020"}}
+        response = Mock()
+        response.json.return_value = {"message": {"DOI": DOI, "issued": {"date-parts": [[2021]]}}}
+        oa_miss = quick_download.OpenAccessResult(lookup_succeeded=True)
+        with (
+            patch.object(crossref_tdm.requests, "get", return_value=response) as query,
+            patch.object(quick_download, "_METHODS", (("Crossref TDM", crossref_tdm.try_crossref_tdm),)),
+            patch.object(quick_download, "_retrieve_oa", return_value=oa_miss),
+        ):
+            result = quick.run_single(DOI)
+        query.assert_called_once()
+        self.assertIsNone(result["publication_year"])
+        self.assertEqual(result["publication_year_status"], "conflicting")
+        self.assertEqual(result["pending_sources"], ("Computer Use",))
 
     def test_quick_reuses_verified_existing_pdf_without_downloading(self):
         self.local.inspect_pdf.return_value = LocalPDF(ATTACHMENT_KEY, self.valid_pdf)
@@ -390,16 +443,17 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.local.collection_items.return_value = [
             {"key": ITEM_KEY, "data": {"itemType": "journalArticle", "DOI": DOI}},
         ]
+        self.local.check_item.return_value = {"data": {"DOI": DOI, "date": "2020-07-15"}}
         self.local.resolve_local_pdf.return_value = None
-        found = QuickDownloadResult(
-            landing_urls=(OA_URL,), pending_sources=("Sci-Hub", "Zotero Connector", "Computer Use"),
-        )
-        with (patch.object(quick, "run_with_details", return_value=found),
+        oa_miss = quick_download.OpenAccessResult(landing_urls=(OA_URL,), lookup_succeeded=True)
+        with (patch.object(quick_download, "_METHODS", ()),
+              patch.object(quick_download, "_retrieve_oa", return_value=oa_miss),
               patch.object(common, "_write_pid"), patch.object(common, "_clear_pid"),
               patch.object(common, "_clear_stop_file"), patch.object(common, "_check_stop_file", return_value=False)):
             result = quick.run("Reading list")
         self.assertEqual(result["pending"], 1)
         self.assertEqual(result["results"][0]["pending_sources"], ("Sci-Hub", "Computer Use"))
+        self.assertEqual(result["results"][0]["publication_year"], 2020)
         self.assertEqual(result["results"][0]["landing_urls"], (OA_URL,))
 
 

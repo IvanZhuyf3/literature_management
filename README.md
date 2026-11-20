@@ -36,7 +36,7 @@ Windows 启动脚本使用 `uv` 管理 Python 3.12。虚拟环境在 `%USERPROFI
 ## 论文获取
 
 1. **直连和 OA。** 先运行 `lit quick <DOI> --json`。已有核验通过的 Zotero 附件时直接复用，否则尝试 Crossref 全文链接、arXiv 和 OpenAlex。配置 `OPENALEX_API_KEY` 后也可取 OpenAlex 托管 PDF。OpenAlex 查询失败时可用 Unpaywall 回退。若 Zotero 条目尚未登记，`quick` 保留已核验的文件路径，待后续挂载。
-2. **Sci-Hub 待办。** 直连未取得 PDF 时，`pending_sources` 依次报告 `Sci-Hub`、`Zotero Connector`、`Computer Use`。已有核验过的条目时跳过 Connector。Sci-Hub 只作为有序待办报告，旧镜像下载模块已退役。
+2. **Sci-Hub 待办。** 直连未取得 PDF，且能够确认论文发表于 2020 年及以前时，`pending_sources` 将 `Sci-Hub` 排在 `Zotero Connector` 和 `Computer Use` 前。2021 年及以后、年份无法确认或日期在截止线两侧时直接进入后续渠道。已有核验过的条目时省去 Connector。Sci-Hub 为待办阶段，手动取得的 PDF 仍须检查题名和 DOI。
 3. **桌面 Chrome Connector。** 保持 Zotero 桌面端打开，在目标库按 DOI 查重，然后使用装有 Zotero Connector 的桌面 Chrome。候选页面和文章身份核对后，适配器可点击 Chrome 工具栏中的条目保存按钮。已有条目时复用。直连阶段已保留文件时，保存完条目后先确认 Connector 是否已附带 PDF，其余情况用 `lit attach <DOI> --pdf <path> --json` 挂载保留的文件。
 4. **桌面 Computer Use。** 仍缺 PDF 时，在同一个桌面 Chrome 窗口用当前会话的访问权限下载主文。网页按钮可能直接产生下载，也可能打开 PDF 阅读器。按实际结果继续，从 Chrome 下载记录确认新文件。如果交接返回 `verification_required: "pdf_title"`，先用 `lit verify-pdf <DOI> --pdf <path> --title "<可信题名>" --json` 检查文件内的题名，确认后再用 `lit attach --pdf` 挂载。
 

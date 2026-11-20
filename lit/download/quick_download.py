@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +21,8 @@ logger = logging.getLogger(__name__)
 console = Console(stderr=True)
 
 CONNECTOR_STAGE = "Zotero Connector"
-BROWSER_HANDOFF_STAGES = ("Sci-Hub", CONNECTOR_STAGE, "Computer Use")
+BROWSER_HANDOFF_STAGES = (CONNECTOR_STAGE, "Computer Use")
+_SCI_HUB_BEFORE_YEAR = 2021
 
 _METHODS: tuple[tuple[str, Callable[..., Path | None]], ...] = (
     ("Crossref TDM", try_crossref_tdm),
@@ -36,6 +38,23 @@ class QuickDownloadResult:
     version: str | None = None
     doi_url: str | None = None
     pending_sources: tuple[str, ...] = ()
+    publication_year: int | None = None
+    publication_year_status: str = "unknown"
+
+
+def _date_years(value: str | int | None) -> list[int]:
+    """Read publication years from a verified item's date or explicit year."""
+    if isinstance(value, (str, int)):
+        return [int(year) for year in re.findall(r"(?<![0-9])[12][0-9]{3}(?![0-9])", str(value))]
+    return []
+
+
+def _publication_year(years: list[int]) -> tuple[int | None, str]:
+    if not years:
+        return None, "unknown"
+    if min(years) < _SCI_HUB_BEFORE_YEAR <= max(years):
+        return None, "conflicting"
+    return years[0], "known"
 
 
 def run(doi: str, year: str | int | None = None) -> Path | None:
@@ -68,12 +87,16 @@ def run_with_details(
     if not doi:
         return QuickDownloadResult()
     doi_url = f"https://doi.org/{quote(doi, safe='/')}"
+    years = _date_years(year)
 
     for name, download in _METHODS:
         console.print(f"[dim]  quick_download: trying {name}...[/dim]")
         try:
-            if download is try_crossref_tdm and (accept_pdf or report_title):
-                pdf_path = download(doi, year=year, accept_pdf=accept_pdf, report_title=report_title)
+            if download is try_crossref_tdm:
+                pdf_path = download(
+                    doi, year=year, accept_pdf=accept_pdf, report_title=report_title,
+                    report_publication_years=years.extend,
+                )
             else:
                 pdf_path = download(doi, year=year)
         except Exception as exc:
@@ -81,9 +104,14 @@ def run_with_details(
             continue
         if pdf_path and (not accept_pdf or accept_pdf(pdf_path)):
             console.print(f"[green]  ✓ {name}: {pdf_path.name}[/green]")
-            return QuickDownloadResult(pdf_path, name, doi_url=doi_url)
+            publication_year, publication_year_status = _publication_year(years)
+            return QuickDownloadResult(
+                pdf_path, name, doi_url=doi_url, publication_year=publication_year,
+                publication_year_status=publication_year_status,
+            )
 
     result = _retrieve_oa(doi, accept_pdf)
+    publication_year, publication_year_status = _publication_year(years)
     if result.pdf_path:
         console.print(f"[green]  ✓ {result.source}: {result.pdf_path.name}[/green]")
         return QuickDownloadResult(
@@ -92,10 +120,15 @@ def run_with_details(
             landing_urls=result.landing_urls,
             version=result.version,
             doi_url=doi_url,
+            publication_year=publication_year,
+            publication_year_status=publication_year_status,
         )
 
+    eligible = publication_year is not None and publication_year < _SCI_HUB_BEFORE_YEAR
     return QuickDownloadResult(
         landing_urls=result.landing_urls,
         doi_url=doi_url,
-        pending_sources=BROWSER_HANDOFF_STAGES,
+        pending_sources=("Sci-Hub", *BROWSER_HANDOFF_STAGES) if eligible else BROWSER_HANDOFF_STAGES,
+        publication_year=publication_year,
+        publication_year_status=publication_year_status,
     )

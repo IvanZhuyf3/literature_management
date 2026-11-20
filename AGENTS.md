@@ -44,7 +44,7 @@ python -m lit track <author> [--download]
 
 获取顺序是直连和 OA → Sci-Hub 待办 → 桌面 Chrome 的 Zotero Connector → 同一 Chrome 窗口里的桌面 Computer Use。已有核验过的 Zotero 附件时直接复用。尚无 Zotero 条目也会先尝试 OA，找到的 PDF 留待登记后挂载。CLI 的 `import` 仍用于没有 Connector 的元数据导入。
 
-- `lit/batch/quick.py` 编排直连下载、PDF 身份核验和挂载。`lit/download/quick_download.py` 串联 Crossref TDM、arXiv、OpenAlex 和 Unpaywall。OpenAlex 托管文件使用可选的 `OPENALEX_API_KEY`。直连未取得文件时，`pending_sources` 按顺序列出 `Sci-Hub`、`Zotero Connector`、`Computer Use`。已确认条目时跳过 Connector，Sci-Hub 作为待办交接。
+- `lit/batch/quick.py` 编排直连下载、PDF 身份核验和挂载。`lit/download/quick_download.py` 串联 Crossref TDM、arXiv、OpenAlex 和 Unpaywall。OpenAlex 托管文件使用可选的 `OPENALEX_API_KEY`。直连未取得文件时，仅当同 DOI 的 Zotero 或 Crossref 出版日期表明论文早于 2021 年，`pending_sources` 才在 `Zotero Connector` 和 `Computer Use` 前列出 Sci-Hub。年份缺失或日期在截止线两侧时跳过此待办。已确认条目时跳过 Connector。
 - `scripts/desktop-chrome.mjs` 提供 `acquireInDesktopChrome(sky, paper, options)`。Codex Windows 在 `node_repl` 加载 `@oai/sky` 和此绝对文件 URL 模块。可用 `inspectOnly` 检查页面和 Connector，`windowId` 重用原窗口。适配器从地址栏或活动文档读取 URL，必要时用可信题名核对页面。页面身份无法确认时返回 `needs_computer_use` 和 `verification_required: "pdf_title"`。在同窗下载后用 `lit verify-pdf` 按可信题名校验，再进入挂载流程。已有文件的 `attach_saved_pdf` 交给 `lit attach --pdf`。
 - `lit/batch/attach.py` 返回浏览器交接，或验证并挂载 `--pdf` 指定的文件。`lit/core/pdf_identity.py` 检查文件与 DOI、标题。`lit/core/zotero_local.py` 校验目标 Zotero 库和本地附件文件。附件记录缺少文件时保留待处理状态。
 - `lit/batch/common.py` 为 `quick` 遍历 collection 并调用单篇流程，继承 `lit stop` 的停止信号。`lit/cli.py` 的 JSON 输出提供逐篇状态和下一步所需数据。

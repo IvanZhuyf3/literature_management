@@ -44,6 +44,7 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
     lookup_error = None
     existing_key = existing_path = None
     title = ""
+    publication_date = None
 
     try:
         local = LocalZotero.from_config()
@@ -52,7 +53,9 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
             item = local.check_item(item_key, doi)
             verified_item_key = item_key
             metadata_status = "present"
-            title = item.get("data", item).get("title") or ""
+            data = item.get("data", item)
+            title = data.get("title") or ""
+            publication_date = data.get("date")
             existing = local.inspect_pdf(item_key)
             if existing:
                 existing_key, existing_path = existing.attachment_key, existing.path
@@ -71,6 +74,7 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
                     verified_item_key = item_key
                     metadata_status = "present"
                     title = data.get("title") or ""
+                    publication_date = data.get("date")
                     existing_key, existing_path = _web_pdf_path(item_key)
                     use_web = True
                     lookup_error = None
@@ -102,12 +106,16 @@ def run_single(doi: str, item_key: str | None = None) -> dict:
         title = value
         result["title"] = title
 
-    found = run_with_details(doi, accept_pdf=accept_pdf, report_title=use_crossref_title if not title else None)
+    found = run_with_details(
+        doi, year=publication_date, accept_pdf=accept_pdf,
+        report_title=use_crossref_title if not title else None,
+    )
     pending_sources = found.pending_sources
     if verified_item_key:
         pending_sources = tuple(source for source in pending_sources if source != CONNECTOR_STAGE)
     result.update(source=found.source, version=found.version, landing_urls=found.landing_urls,
-                  pending_sources=pending_sources)
+                  pending_sources=pending_sources, publication_year=found.publication_year,
+                  publication_year_status=found.publication_year_status)
     rejected = [{"pdf_path": str(path), "error": reason} for path, reason in checked_paths.items() if reason]
     if rejected:
         result["rejected_pdfs"] = rejected

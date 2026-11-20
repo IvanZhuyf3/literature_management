@@ -11,7 +11,7 @@ Zotero 保存条目、附件和 collection。CLI 可以独立运行，浏览器�
 ## 单篇获取
 
 1. **尝试直连和 OA。** 运行 `python -m lit quick <DOI> --json`。Zotero 已有核验通过的主文时直接复用。其余情况依次尝试 Crossref 全文链接、arXiv 和 OpenAlex OA 候选，OpenAlex 查询失败时可用已配置的 Unpaywall 回退。CLI 核验 PDF 可读性及身份。已有登记条目时尝试挂载，尚无条目时保留已核验 PDF 的 `pdf_path`，再进入 Connector 阶段。
-2. **读取 Sci-Hub 待办。** `quick` 未取得可核验 PDF 时，`pending_sources` 依次列出 `Sci-Hub`、`Zotero Connector`、`Computer Use`。对已核验过的条目省去 Connector 登记。Sci-Hub 只作为待办报告，旧镜像下载模块已退役。记录待办后继续处理当前可执行的渠道。
+2. **读取 Sci-Hub 待办。** `quick` 仅在直连未取得可核验 PDF 且确认论文发表于 2020 年及以前时，把 `Sci-Hub` 排在 `Zotero Connector` 和 `Computer Use` 前。2021 年及以后或年份无法确认时直接进入后续渠道。对已核验过的条目省去 Connector 登记。手动取得的文件先用可信题名和 DOI 核验，再按文件挂载流程处理。
 3. **在桌面 Chrome 使用 Zotero Connector。** 保持 Zotero 桌面端开启，在目标库按 DOI 查重，确认目标 collection。Codex Windows 按下节调用桌面 Chrome 适配器。Connector 已取得且 Zotero 已核验附件时结束获取。已有直连阶段保留的 PDF 时，继续用该文件挂载。无浏览器的元数据任务可用 `python -m lit import <DOI或URL>`。
 4. **在同一桌面 Chrome 窗口用 Computer Use 补全文。** 在当前会话有访问权的出版商或机构页面，从题名附近文字、按钮可访问名称或提示文字定位主文 PDF。能读取页面 URL 和题名时先核对。也可在另一个已验证的 OA 落地页继续，优先复用原窗口。点击网页下载控件前，先记录当前下载列表。点击后页面可能留在原处并开始下载，也可能打开 PDF 阅读器或新标签。如果打开阅读器，定位阅读器工具栏 `Download`，下载原始副本。两条分支都以 Chrome 下载记录中的本次已完成文件为准，核对本地位置和文件身份。需要用户验证或桌面工具停止时保留窗口、DOI 和原因。
 5. **挂载本次取得的文件。** 对直连阶段保留的 PDF 或本次桌面 Chrome 下载，运行 `python -m lit attach <DOI> --pdf "<本地路径>" --json`。已知条目 key 时可加 `--item-key <key>`，CLI 会核对它与 DOI 是否匹配。保留待挂载文件和错误信息，供重试或在 Zotero 中手动添加。逐家出版商维护的适配器已退出论文获取流程。
@@ -42,7 +42,7 @@ python -m lit attach "collection 名" --json
 
 ## CLI 结果
 
-`--json` 将结构化结果写到标准输出，诊断信息走标准错误。单篇结果含 `doi`、`item_key`、`att_key`、`url` 和 `status`。适用时也会报告 `pdf_path`、`source`、`version`、`landing_urls`、`pending_sources` 或 `error`。`quick` 的 `metadata_status` 区分目标 Zotero 条目已确认（`present`）、已确认缺失（`missing`）或无法核实（`unavailable`）。批次的 `results` 保存逐条状态。批次状态可为 `ok`、`failed`，`quick` 还可返回 `stopped`。`ok` 说明批处理正常结束，待处理项须按逐条状态继续。
+`--json` 将结构化结果写到标准输出，诊断信息走标准错误。单篇结果含 `doi`、`item_key`、`att_key`、`url` 和 `status`。适用时也会报告 `pdf_path`、`source`、`version`、`landing_urls`、`pending_sources` 或 `error`。`quick` 的 `metadata_status` 区分目标 Zotero 条目已确认（`present`）、已确认缺失（`missing`）或无法核实（`unavailable`）。`publication_year_status` 区分已知年份（`known`）、未知（`unknown`）、日期在 2021 年截止线两侧（`conflicting`）。批次的 `results` 保存逐条状态。批次状态可为 `ok`、`failed`，`quick` 还可返回 `stopped`。`ok` 说明批处理正常结束，待处理项须按逐条状态继续。
 
 | 单篇状态 | 后续处理 |
 |---------|---------|
