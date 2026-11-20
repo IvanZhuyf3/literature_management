@@ -1,4 +1,4 @@
-# Literature Skill 依赖（全局安装，不需要虚拟环境）
+# Literature Management dependencies
 requests>=2.31           # HTTP 请求（DOI 解析、CrossRef API）
 pyyaml>=6.0              # YAML 配置读取
 rich>=13.0               # CLI 美化输出
@@ -7,3 +7,5 @@ pyautogui>=0.9.54        # OS 级真实鼠标/键盘操作
 pyzotero>=1.5.0          # Zotero API 客户端
 qrcode>=7.0              # QR 码生成
 Pillow>=10.0             # 图像处理（QR 码输出）
+pypdf>=5.0               # 本地 PDF 完整性与论文身份检查
+fonttools>=4.0           # 解码 PDF 内嵌 CFF 字体

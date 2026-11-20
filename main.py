@@ -559,4 +559,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit("The publisher-adapter entry point is retired. Run python -m lit attach --help.")

@@ -13,13 +13,14 @@ Usage:
 from __future__ import annotations
 
 import logging
-import re
+from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
 import requests
 
 from lit.core.config import load as get_config
+from lit.download.open_access import download_directory, download_pdf, web_url
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,8 @@ _BROWSER_UA = (
 def try_crossref_tdm(
     doi: str,
     year: str | int | None = None,
+    *,
+    accept_pdf: Callable[[Path], bool] | None = None,
 ) -> Path | None:
     """Query Crossref for TDM (full-text) PDF links and download.
 
@@ -48,7 +51,7 @@ def try_crossref_tdm(
         return None
 
     doi = doi.strip()
-    url = f"{_CROSSREF_API}/{doi}"
+    url = f"{_CROSSREF_API}/{quote(doi, safe='/')}"
     headers = {"User-Agent": _BROWSER_UA}
 
     try:
@@ -81,13 +84,13 @@ def try_crossref_tdm(
     )
 
     for link in pdf_links:
-        pdf_url = link.get("URL") or ""
+        pdf_url = web_url(link.get("URL"))
         if not pdf_url:
             continue
 
         logger.info("Crossref TDM: trying %s", pdf_url[:80])
         pdf_path = _download_pdf(pdf_url, doi)
-        if pdf_path:
+        if pdf_path and (not accept_pdf or accept_pdf(pdf_path)):
             return pdf_path
 
     logger.info("Crossref TDM: no accessible PDF for %s", doi)
@@ -96,37 +99,5 @@ def try_crossref_tdm(
 
 def _download_pdf(url: str, doi: str) -> Path | None:
     """Download a PDF from URL, verify it's a real PDF."""
-    cfg = get_config()
-    download_dir = cfg.get("download", {}).get("temp_dir", "")
-
-    headers = {
-        "User-Agent": _BROWSER_UA,
-        "Accept": "application/pdf",
-    }
-
-    try:
-        resp = requests.get(url, headers=headers, timeout=30, allow_redirects=True)
-        if resp.status_code != 200:
-            logger.debug("Crossref TDM: %s returned %d", url[:60], resp.status_code)
-            return None
-
-        content = resp.content
-        if len(content) < 10240:  # < 10KB
-            logger.debug("Crossref TDM: too small (%d bytes)", len(content))
-            return None
-
-        if content[:4] != b"%PDF":
-            logger.debug("Crossref TDM: not a PDF (header: %r)", content[:8])
-            return None
-
-        out_dir = Path(download_dir) if download_dir else Path.home() / "Downloads" / "temp"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        safe = re.sub(r'[\\/:*?"<>|]', "_", doi)[:60]
-        out_path = out_dir / f"crossref_{safe}.pdf"
-        out_path.write_bytes(content)
-        logger.info("Crossref TDM: saved to %s", out_path)
-        return out_path
-
-    except Exception as e:
-        logger.debug("Crossref TDM: download failed: %s", e)
-        return None
+    out_dir = download_directory(get_config(optional=True))
+    return download_pdf(url, doi, out_dir, "crossref", user_agent=_BROWSER_UA)

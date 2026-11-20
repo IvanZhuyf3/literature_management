@@ -1,100 +1,122 @@
-"""
-lit/batch/attach.py — Publisher adapter 兜底下载（Step 3）。
-
-两个模式：
-  - 单篇：run_single(doi) → 查 Zotero item → 检查缺口 → engine.download_pdf() → attach
-  - 批量：run(collection)  → 遍历 collection → 同上
-
-本模块只做 publisher adapter 兜底（Step 3），不含 Sci-Hub（那是 lit quick 的事）。
-"""
+"""Hand off missing papers to a browser or attach an explicit local PDF."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
-from rich.console import Console
-
-from lit.core import zotero as zot
-from lit.core.config import load as load_config
-from lit.download.engine import download_pdf
-from lit.batch.common import collect_missing, batch_download
-from publisher.base import VideoOnlyError
-
-console = Console()
+from lit.core.pdf_identity import verify_pdf
+from lit.core.zotero_local import LocalZotero, ZoteroLocalError, is_pdf_file
 
 
-def _adapter_download(doi: str) -> Path | None:
-    """包装 engine.download_pdf，统一返回 Path | None（不抛异常）。
-    VideoOnlyError 向上传播，由 batch_download 处理。"""
-    try:
-        return download_pdf(doi, timeout=120)
-    except VideoOnlyError:
-        raise  # 让 batch_download 捕获并移出 collection
-    except Exception:
-        return None
-
-
-def run_single(doi: str, item_key: str | None = None) -> dict:
-    """对单篇 DOI 运行 publisher adapter 兜底下载。
-
-    Args:
-        doi: DOI string.
-        item_key: Optional Zotero item key (skip find_by_doi if provided).
-
-    Returns:
-        {"status": "attached"|"already_has"|"failed"|"not_in_zotero", ...}
-    """
-    load_config()
+def browser_handoff(doi: str, item_key: str | None) -> dict:
+    """Describe the next step for a known DOI and its Zotero item key."""
     doi = doi.strip()
-    result = {"doi": doi, "item_key": None, "att_key": None, "status": None}
+    return {
+        "doi": doi,
+        "url": f"https://doi.org/{quote(doi, safe='/')}",
+        "item_key": item_key,
+        "att_key": None,
+        "status": "needs_browser" if item_key else "not_in_zotero",
+    }
 
-    # ── 1. 查 Zotero item ──
-    if not item_key:
-        item_key = zot.find_by_doi(doi)
-    if item_key is None:
-        console.print(f"  [red]DOI 不在 Zotero 库中: {doi}[/red]")
-        console.print(f"  [dim]先运行 lit import {doi} 注册条目[/dim]")
-        result["status"] = "not_in_zotero"
-        return result
 
-    result["item_key"] = item_key
-    console.print(f"  Zotero item: [bold]{item_key}[/bold]")
-
-    # ── 2. 检查是否已有 PDF ──
-    existing_pdf = zot.resolve_local_pdf(doi)
-    if existing_pdf:
-        console.print(f"  [green]✓ 已有 PDF（跳过）[/green]")
-        console.print(f"  [dim]{existing_pdf}[/dim]")
-        result["status"] = "already_has"
-        return result
-
-    # ── 3. Publisher adapter 下载 ──
-    console.print(f"  [dim]Publisher adapter: {doi} ...[/dim]")
+def _check_attachment(
+    local: LocalZotero,
+    doi: str,
+    item_key: str,
+    pdf_path: str | Path | None = None,
+    title: str = "",
+) -> dict:
+    result = browser_handoff(doi, item_key)
     try:
-        pdf_path: Path = download_pdf(doi, timeout=120)
-        att_key = zot.attach_pdf(item_key, pdf_path)
-        if att_key:
-            console.print(f"  [green]✓ Attached: {att_key}[/green]")
-            result["att_key"] = att_key
-            result["status"] = "attached"
-        else:
-            console.print(f"  [yellow]⚠ 下载成功但挂载失败[/yellow]")
-            result["status"] = "failed"
-    except Exception as e:
-        err = str(e)[:200]
-        console.print(f"  [red]✗ Failed: {err}[/red]")
-        result["status"] = "failed"
+        existing = local.inspect_pdf(item_key)
+        if existing is not None:
+            result["att_key"] = existing.attachment_key
+            if existing.path is not None:
+                existing_error = verify_pdf(existing.path, doi, title)
+                result.update(status="attachment_pending" if existing_error else "already_has",
+                              pdf_path=str(existing.path))
+                if existing_error:
+                    result["error"] = existing_error
+                return result
+            if pdf_path is None:
+                result["status"] = "attachment_pending"
+                return result
 
+        if pdf_path is not None:
+            path = Path(pdf_path).expanduser().resolve()
+            result["pdf_path"] = str(path)
+            if not is_pdf_file(path):
+                raise ZoteroLocalError(f"无法读取有效 PDF 文件：{path}")
+            error = verify_pdf(path, doi, title)
+            if error:
+                raise ZoteroLocalError(error)
+            att_key = local.attach_pdf(item_key, path)
+            result.update(status="attached", att_key=att_key)
+    except (OSError, ZoteroLocalError) as exc:
+        result.update(status="failed", error=str(exc))
     return result
 
 
-def run(
-    collection: str,
-    parent: str = "People",
-    limit: int | None = None,
+def run_single(
+    doi: str,
+    item_key: str | None = None,
+    *,
+    pdf_path: str | Path | None = None,
 ) -> dict:
-    """批量 publisher adapter 兜底下载。"""
-    papers, stats = collect_missing(collection, parent)
-    if not papers:
-        return stats
-    return batch_download(papers, stats, _adapter_download, "Publisher", limit)
+    """Check the target in Zotero Desktop, then return or attach the PDF."""
+    doi = doi.strip()
+    title = ""
+    try:
+        local = LocalZotero.from_config()
+        item_key = item_key or local.find_by_doi(doi)
+        if item_key is not None:
+            item = local.check_item(item_key, doi)
+            title = item["data"].get("title") or ""
+    except ZoteroLocalError as exc:
+        return {**browser_handoff(doi, item_key), "status": "failed", "error": str(exc)}
+
+    if item_key is None:
+        return browser_handoff(doi, None)
+    return _check_attachment(local, doi, item_key, pdf_path, title)
+
+
+def run(collection: str, parent: str = "People", limit: int | None = None) -> dict:
+    """List a collection's unresolved PDFs for browser handoff or Zotero sync."""
+    result = {
+        "status": "ok",
+        "collection": collection,
+        "collection_key": None,
+        "results": [],
+        "already_have": 0,
+        "skipped_no_doi": 0,
+        "total": 0,
+    }
+    try:
+        local = LocalZotero.from_config()
+        collection_key = local.find_collection(collection, parent)
+        if collection_key is None:
+            raise ZoteroLocalError(f"Zotero 资料库中找不到 collection：{collection}")
+        result["collection_key"] = collection_key
+        items = local.collection_items(collection_key)
+    except ZoteroLocalError as exc:
+        return {**result, "status": "failed", "error": str(exc)}
+
+    for item in items:
+        if limit is not None and len(result["results"]) >= limit:
+            break
+        data = item["data"]
+        doi = (data.get("DOI") or "").strip()
+        if not doi:
+            result["skipped_no_doi"] += 1
+            continue
+        result["total"] += 1
+        state = _check_attachment(local, doi, item["key"], title=data.get("title") or "")
+        if state["status"] == "already_has":
+            result["already_have"] += 1
+        else:
+            result["results"].append(state)
+            if state["status"] == "failed":
+                result["status"] = "failed"
+    return result

@@ -32,6 +32,12 @@ download/temp/
 *.png
 cache/mineru/
 
+# Local acquisition verification and batch state
+verification/*.txt
+verification/refactor-cli-*.json
+.batch.pid
+.batch.stop
+
 # Cron concurrency lock
 people/data/.cron_lock
 

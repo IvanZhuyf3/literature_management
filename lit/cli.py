@@ -5,8 +5,9 @@ lit/cli.py — 单一 CLI 入口。
     lit scholar <URL>             抓取 Scholar → 注册 Zotero（无 PDF）
     lit import <DOI/URL>          仅注册到 Zotero（不下载）
     lit import <image_path>       图片 OCR → 注册 Zotero（不下载）
-    lit quick <DOI|collection>    快速下载（Sci-Hub + OA 源）→ 挂载
-    lit attach <DOI|collection>   Publisher adapter 兜底下载 → 挂载
+    lit quick <DOI|collection>    查询开放获取来源并挂载找到的 PDF
+    lit attach <DOI|collection>   返回待浏览的论文链接
+    lit attach <DOI> --pdf FILE   挂载已下载的本地 PDF
     lit pdf <DOI>                 查本地 PDF 路径
     lit parse <pdf_path>          MinerU 解析 PDF → Markdown
     lit digest <collection>       生成消化报告
@@ -16,16 +17,17 @@ lit/cli.py — 单一 CLI 入口。
 
 架构:
     import_ref.run()       → 仅加 ref 到 Zotero
-    quick_download.run()   → Sci-Hub 快速下载 PDF（不碰 Zotero）
-    engine.download_pdf()  → Publisher adapter 兜底下载
-    Agent 编排: import → quick → attach（或按需组合）
+    quick_download.run()   → 快速下载 PDF（不碰 Zotero）
+    attach.run_single()    → 向浏览器交接或挂载明确指定的本地文件
 """
 from __future__ import annotations
 
-import sys
+import argparse
+import json
 import os
 import signal
-import argparse
+import sys
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
 from rich.console import Console
@@ -50,10 +52,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("import", help="仅注册到 Zotero（不下载 PDF）")
     p.add_argument("source", help="DOI, URL, 或图片路径")
 
-    # ── quick (快速下载: Sci-Hub + OA) ──
+    # ── quick (开放获取) ──
     p = sub.add_parser(
         "quick",
-        help="快速下载（Sci-Hub + OA 源）— 单篇 DOI 或批量 collection",
+        help="开放获取来源的快速下载 — 单篇 DOI 或批量 collection",
     )
     p.add_argument(
         "target",
@@ -61,18 +63,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--parent", default="People", help="父文件夹名（默认 People）")
     p.add_argument("--limit", type=int, default=None, help="限制篇数（仅批量）")
+    p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
 
-    # ── attach (Publisher adapter 兜底下载) ──
+    # ── attach (浏览器交接或本地 PDF) ──
     p = sub.add_parser(
         "attach",
-        help="Publisher adapter 兜底下载 — 单篇 DOI 或批量 collection",
+        help="查看待在浏览器获取的论文，或挂载指定的本地 PDF",
     )
     p.add_argument(
         "target",
         help="DOI（单篇）或 Zotero collection 名（批量）",
     )
     p.add_argument("--parent", default="People", help="父文件夹名（默认 People）")
-    p.add_argument("--limit", type=int, default=None, help="限制篇数（仅批量）")
+    p.add_argument("--limit", type=int, default=None, help="最多返回的待处理篇数（仅批量）")
+    p.add_argument("--pdf", type=Path, help="已下载的本地 PDF 路径（仅单篇）")
+    p.add_argument("--item-key", help="目标 Zotero 条目 key（仅单篇，校验 DOI）")
+    p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
 
     # ── parse ──
     p = sub.add_parser("parse", help="MinerU 解析 PDF → Markdown（可选带 bibliography）")
@@ -103,16 +109,16 @@ def build_parser() -> argparse.ArgumentParser:
     # ── track ──
     p = sub.add_parser("track", help="检测作者最新论文并导入 Zotero")
     p.add_argument("author", help="people/ 下的作者目录名 (如 Ji-Xin_Cheng)")
-    p.add_argument("--download", action="store_true", help="检测后自动下载 PDF")
+    p.add_argument("--download", action="store_true", help="注册论文并尝试开放获取 PDF")
 
     # ── discover-s2 ──
     p = sub.add_parser("discover-s2", help="通过 DOI 反查发现所有 S2 author ID + 审计新论文")
     p.add_argument("author", help="people/ 下的作者目录名 (如 Ji-Xin_Cheng)")
     p.add_argument("--save", action="store_true", help="将发现的 ID 写入 profile.json")
-    p.add_argument("--download", action="store_true", help="注册新论文到 Zotero 并下载 PDF (implies --save)")
+    p.add_argument("--download", action="store_true", help="注册论文并尝试开放获取 PDF（含 --save）")
 
     # ── stop (停止批量任务) ──
-    p = sub.add_parser("stop", help="停止正在运行的批量下载（quick/attach）")
+    p = sub.add_parser("stop", help="停止正在运行的批量下载")
     p.add_argument("--force", "-f", action="store_true", help="强制杀进程树（taskkill /F /T）")
 
     # ── build-affiliations ──
@@ -130,6 +136,37 @@ def _is_doi(target: str) -> bool:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from url_parser import is_doi
     return is_doi(target)
+
+
+def _print_attachment_result(result: dict) -> None:
+    """Show how to continue an individual attachment request."""
+    status = result["status"]
+    doi = result["doi"]
+    if status == "needs_browser":
+        console.print(f"待在浏览器获取 {doi}  {result['url']}", markup=False)
+        for url in result.get("landing_urls") or ():
+            if url != result["url"]:
+                console.print(f"  {url}", markup=False)
+        if pending_sources := result.get("pending_sources"):
+            console.print(f"待处理渠道  {' → '.join(pending_sources)}", markup=False)
+    elif status == "attachment_pending":
+        if result.get("att_key"):
+            console.print(f"Zotero 附件待确认  {doi}", markup=False)
+        else:
+            console.print(f"PDF 待挂载  {doi}", markup=False)
+    elif status == "not_in_zotero":
+        console.print(f"Zotero 中找不到 {doi}，请先保存论文。", markup=False)
+    elif status == "already_has":
+        pdf_path = result.get("pdf_path") or result.get("att_key") or doi
+        console.print(f"✓ Zotero 已有 PDF  {pdf_path}", markup=False)
+    elif status == "attached":
+        console.print(f"✓ 已挂载到 Zotero  {result['att_key']}", markup=False)
+    else:
+        console.print(f"处理 {doi} 失败。{result.get('error', '')}", markup=False)
+    if status in ("needs_browser", "attachment_pending") and result.get("error"):
+        console.print(result["error"], markup=False)
+    if status in ("attachment_pending", "failed") and result.get("pdf_path"):
+        console.print(f"本地文件  {result['pdf_path']}", markup=False)
 
 
 def main():
@@ -155,22 +192,55 @@ def main():
     elif args.command == "quick":
         from lit.batch.quick import run as batch_run, run_single
 
-        if _is_doi(args.target):
-            result = run_single(args.target)
-            if result["status"] == "failed":
-                sys.exit(1)
+        single = _is_doi(args.target)
+        with redirect_stdout(sys.stderr) if args.json else nullcontext():
+            if single:
+                result = run_single(args.target)
+            else:
+                result = batch_run(args.target, parent=args.parent, limit=args.limit)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        elif single:
+            _print_attachment_result(result)
         else:
-            batch_run(args.target, parent=args.parent, limit=args.limit)
+            if result.get("error"):
+                console.print(result["error"], markup=False)
+            for item in result.get("results", ()):
+                if item["status"] not in ("attached", "already_has"):
+                    _print_attachment_result(item)
+        if result.get("status") in ("failed", "not_in_zotero"):
+            sys.exit(1)
 
     elif args.command == "attach":
         from lit.batch.attach import run as batch_run, run_single
 
-        if _is_doi(args.target):
-            result = run_single(args.target)
-            if result["status"] == "failed":
-                sys.exit(1)
+        single = _is_doi(args.target)
+        if not single and (args.pdf is not None or args.item_key is not None):
+            parser.error("attach --pdf and --item-key require a single DOI")
+        if args.limit is not None and (single or args.limit < 1):
+            parser.error("attach --limit requires a positive number and a collection")
+
+        with redirect_stdout(sys.stderr) if args.json else nullcontext():
+            if single:
+                result = run_single(args.target, args.item_key, pdf_path=args.pdf)
+            else:
+                result = batch_run(args.target, parent=args.parent, limit=args.limit)
+
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        elif single:
+            _print_attachment_result(result)
         else:
-            batch_run(args.target, parent=args.parent, limit=args.limit)
+            if result.get("error"):
+                console.print(result["error"], markup=False)
+            for item in result["results"]:
+                _print_attachment_result(item)
+            console.print(
+                f"已检查 {result['total']} 篇，已有 PDF {result['already_have']} 篇，"
+                f"待处理 {len(result['results'])} 篇，跳过 {result['skipped_no_doi']} 篇无 DOI 记录。"
+            )
+        if result["status"] in ("failed", "not_in_zotero"):
+            sys.exit(1)
 
     elif args.command == "parse":
         from lit.digest.parser import run
@@ -213,7 +283,6 @@ def main():
         from lit.discover.tracker import find_new_papers
         from lit.discover.import_ref import run as import_run
         from lit.batch.quick import run_single as quick_single
-        from lit.batch.attach import run_single as attach_single
 
         new = find_new_papers(args.author)
         if not new:
@@ -232,19 +301,10 @@ def main():
                     console.print(f"  [yellow]⚠ 注册失败: {p['doi']}[/yellow]")
                     continue
 
-                ik = result["item_key"]
-                qr = quick_single(result["doi"], item_key=ik)
-                if qr and qr["status"] in ("attached", "already_has"):
-                    console.print(f"  [green]✓ {p['doi']}[/green]")
-                else:
-                    console.print(f"  [dim]quick 未命中，尝试 publisher adapter...[/dim]")
-                    ar = attach_single(result["doi"], item_key=ik)
-                    if ar and ar["status"] in ("attached", "already_has"):
-                        console.print(f"  [green]✓ {p['doi']} (attach)[/green]")
-                    else:
-                        console.print(f"  [yellow]⚠ 下载失败: {p['doi']}[/yellow]")
+                qr = quick_single(result.get("doi") or p["doi"], item_key=result["item_key"])
+                _print_attachment_result(qr)
         else:
-            console.print("\n使用 --download 自动导入 + 快速下载 + 兜底")
+            console.print("\n使用 --download 注册文献并尝试开放获取 PDF。")
 
     elif args.command == "discover-s2":
         from lit.discover.tracker import discover_s2_ids, audit_new_papers
@@ -257,10 +317,10 @@ def main():
             if new_papers and args.download:
                 from lit.discover.import_ref import run as import_run
                 from lit.batch.quick import run_single as quick_single
-                from lit.batch.attach import run_single as attach_single
 
                 console.print(f"\n[bold]━━━ 下载 {len(new_papers)} 篇新论文 ━━━[/bold]")
                 ok = 0
+                pending = 0
                 for i, p in enumerate(new_papers):
                     doi = p["doi"]
                     title = (p.get("title") or "")[:50]
@@ -272,20 +332,15 @@ def main():
                         console.print(f"    [yellow]⚠ import failed[/yellow]")
                         continue
 
-                    ik = result["item_key"]
-                    qr = quick_single(result.get("doi", doi), item_key=ik)
-                    if qr and qr["status"] in ("attached", "already_has"):
-                        console.print(f"    [green]✓ quick[/green]")
+                    qr = quick_single(result.get("doi") or doi, item_key=result["item_key"])
+                    _print_attachment_result(qr)
+                    if qr["status"] in ("attached", "already_has"):
                         ok += 1
-                    else:
-                        ar = attach_single(result.get("doi", doi), item_key=ik)
-                        if ar and ar["status"] in ("attached", "already_has"):
-                            console.print(f"    [green]✓ attach[/green]")
-                            ok += 1
-                        else:
-                            console.print(f"    [yellow]⚠ download failed[/yellow]")
+                    elif qr["status"] in ("needs_browser", "attachment_pending"):
+                        pending += 1
 
-                console.print(f"\n[bold green]Done: {ok}/{len(new_papers)} downloaded[/bold green]")
+                failed = len(new_papers) - ok - pending
+                console.print(f"\n已有 PDF {ok} 篇，待处理 {pending} 篇，失败 {failed} 篇。")
 
     elif args.command == "stop":
         from lit.batch.common import _pid_file, _stop_file, _clear_pid, _clear_stop_file

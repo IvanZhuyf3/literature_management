@@ -6,6 +6,7 @@ lit/core/config.py — 配置加载（单例模式）
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -31,14 +32,16 @@ def skill_base() -> Path:
     return _SKILL_BASE
 
 
-def load() -> dict:
-    """加载 config.yaml。缓存，重复调用不重新读盘。缺文件则报错退出。"""
+def load(*, optional: bool = False) -> dict:
+    """Load the project's configuration. Optional consumers can use defaults."""
     global _cache
     if _cache is not None:
         return _cache
 
     config_path = skill_base() / "config.yaml"
     if not config_path.exists():
+        if optional:
+            return {}
         console.print(f"[red]config.yaml not found at {config_path}[/red]")
         console.print(f"  Copy config.yaml.example → config.yaml and fill in credentials.")
         sys.exit(1)
@@ -58,11 +61,18 @@ def zotero() -> dict:
     cfg = load()
     z = cfg.get("zotero", {})
     for key in ("library_id", "api_key"):
-        val = z.get(key, "")
+        val = str(z.get(key) or "").strip()
         if not val or val.startswith("YOUR_"):
             console.print(f"[red]zotero.{key} not configured in config.yaml[/red]")
             sys.exit(1)
     return z
+
+
+def has_web_credentials() -> bool:
+    """Whether Zotero Web API credentials are explicitly configured."""
+    settings = load(optional=True).get("zotero", {})
+    values = (str(settings.get(key) or "").strip() for key in ("library_id", "api_key"))
+    return all(value and not value.startswith("YOUR_") for value in values)
 
 
 def people() -> dict:
@@ -92,4 +102,4 @@ def people() -> dict:
 def storage_path() -> str:
     """获取 Zotero storage 路径。"""
     z = zotero()
-    return z.get("storage_path", "")
+    return os.path.expanduser(os.path.expandvars(z.get("storage_path") or ""))

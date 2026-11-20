@@ -18,6 +18,7 @@ from pathlib import Path
 import requests
 
 from lit.core.config import load as get_config
+from lit.download.open_access import download_directory
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ def _get_pdf_urls(doi: str) -> list[str]:
     urls = []
 
     # arXiv DOIs: 10.48550/arXiv.2401.12345
-    if doi.startswith("10.48550/arXiv."):
+    if doi.casefold().startswith("10.48550/arxiv."):
         arxiv_id = doi[len("10.48550/arXiv."):]
         urls.append(f"https://arxiv.org/pdf/{arxiv_id}.pdf")
 
@@ -85,8 +86,7 @@ def _get_pdf_urls(doi: str) -> list[str]:
 
 def _download_pdf(url: str, doi: str) -> Path | None:
     """Download a PDF from URL, verify it's a real PDF."""
-    cfg = get_config()
-    download_dir = cfg.get("download", {}).get("temp_dir", "")
+    out_dir = download_directory(get_config(optional=True))
 
     headers = {
         "User-Agent": _BROWSER_UA,
@@ -108,7 +108,6 @@ def _download_pdf(url: str, doi: str) -> Path | None:
             logger.debug("Preprint: not a PDF (header: %r)", content[:8])
             return None
 
-        out_dir = Path(download_dir) if download_dir else Path.home() / "Downloads" / "temp"
         out_dir.mkdir(parents=True, exist_ok=True)
         safe = re.sub(r'[\\/:*?"<>|]', "_", doi)[:60]
         out_path = out_dir / f"preprint_{safe}.pdf"

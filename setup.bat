@@ -1,13 +1,11 @@
 @echo off
-REM Paper-at-Home: 首次安装依赖
-REM 全部 global install，无需 venv
+setlocal
+set "PYTHONIOENCODING=utf-8"
+set "LIT_VENV=%USERPROFILE%\venvs\literature_management"
 
-set PYTHONIOENCODING=utf-8
+if not exist "%LIT_VENV%\Scripts\python.exe" (
+    uv venv --python 3.12 "%LIT_VENV%" || exit /b 1
+)
 
-echo Installing dependencies (global)...
-pip install requests pyyaml rich playwright pyautogui
-playwright install chromium
-
-echo.
-echo Setup complete! Use run.bat to start.
-pause
+uv pip install --python "%LIT_VENV%\Scripts\python.exe" -r "%~dp0requirements.txt" || exit /b 1
+echo Setup complete. Run run.bat --help to see the available commands.

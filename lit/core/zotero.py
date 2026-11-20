@@ -310,12 +310,14 @@ def _parse_create_response(resp: dict) -> str:
     raise RuntimeError(f"Unexpected Zotero API response: {resp}")
 
 
-def get_children(item_key: str) -> list[dict]:
+def get_children(item_key: str, *, strict: bool = False) -> list[dict]:
     """Get all child items (attachments, notes) for an item."""
     zot = _client()
     try:
         return zot.children(item_key)
     except Exception:
+        if strict:
+            raise
         return []
 
 
@@ -521,7 +523,7 @@ def delete_item(item_key: str):
 
 # ── Attachment operations ──
 
-def attach_pdf(item_key: str, pdf_path: Path) -> str:
+def attach_pdf(item_key: str, pdf_path: Path, *, strict: bool = False) -> str:
     """Attach PDF to a Zotero item.
 
     Sync method from config:
@@ -540,19 +542,12 @@ def attach_pdf(item_key: str, pdf_path: Path) -> str:
     from lit.core.config import load as get_config
 
     # ── Dedup: skip if item already has a PDF attachment ──
-    zot = _client()
-    try:
-        children = zot.children(item_key)
-        for child in children:
-            d = child.get("data", {})
-            if (d.get("itemType") == "attachment"
-                    and d.get("contentType") == "application/pdf"):
-                existing_key = child["key"]
-                logger.info("attach_pdf: item %s already has PDF attachment %s, skipping",
-                            item_key, existing_key)
-                return existing_key
-    except Exception:
-        pass  # API check failed → proceed with attach
+    for child in get_children(item_key, strict=strict):
+        data = child.get("data", {})
+        if data.get("itemType") == "attachment" and data.get("contentType") == "application/pdf":
+            existing_key = child["key"]
+            logger.info("attach_pdf: item %s already has PDF attachment %s, skipping", item_key, existing_key)
+            return existing_key
 
     cfg = get_config()
     sync = cfg.get("zotero", {}).get("sync_method", "webdav")
