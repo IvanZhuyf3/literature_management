@@ -26,10 +26,19 @@ function normalizeDoi(value) {
   return doi.toLowerCase();
 }
 
+function chromeUrl(value) {
+  if (!value) return undefined;
+  try {
+    return new URL(value.includes("://") ? value : `https://${value}`).href;
+  } catch {
+    return undefined;
+  }
+}
+
 function linkHasDoi(link, doi) {
   try {
-    const url = new URL(link.includes("://") ? link : `https://${link}`);
-    if (url.protocol !== "https:") return false;
+    const url = new URL(link);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return false;
     const path = decodeURIComponent(url.pathname).toLowerCase();
     return [`/${doi}`, `/${doi}/`, `/${doi}.full`, `/${doi}/full`, `/${doi}/abstract`, `/${doi}.abstract`]
       .some(suffix => path.endsWith(suffix)) ||
@@ -53,7 +62,7 @@ function hasDoiInLink(link) {
 export function inspectChrome(state, doi, title = "") {
   const tree = state.accessibility?.tree || "";
   const windowTitle = caption(state.window);
-  const address = tree.match(/^\s*\d+ text field[^\n]*? Value: (.+?) ID: view_1012\s*$/m)?.[1];
+  const address = chromeUrl(tree.match(/^\s*\d+ text field[^\n]*? Value: (.+?) ID: view_1012\s*$/m)?.[1]);
   const lines = tree.split("\n");
   const toolbar = lines.findIndex(line => /\btoolbar\b.*\bID: view_1000\s*$/.test(line));
   const toolbarIndent = toolbar < 0 ? 0 : lines[toolbar].match(/^\s*/)[0].length;
@@ -63,11 +72,13 @@ export function inspectChrome(state, doi, title = "") {
     browserControls.push(line.trim());
   }
   const documents = lines.flatMap((line, index) => {
-    const match = line.match(/^(\s*)\d+ document (.*?) Value: (\S+) ID: RootWebArea\s*$/);
-    return match ? [{ depth: match[1].length, title: match[2], url: match[3], index }] : [];
+    const match = line.match(/^(\s*)\d+ document (.*?)(?: Value: (\S+))? ID: RootWebArea\s*$/);
+    if (!match || match[2] !== windowTitle) return [];
+    return [{ depth: match[1].length, url: chromeUrl(match[3]), index }];
   });
-  const document = documents.find(doc => doc.title === windowTitle &&
-    doc.url.replace(/^https:\/\//, "") === address?.replace(/^https:\/\//, ""));
+  const addressMatch = address && documents.find(doc => doc.url === address);
+  const document = addressMatch || (documents.length === 1 ? documents[0] : undefined);
+  const currentUrl = address || document?.url;
   const topOfPage = document ? lines.slice(document.index + 1, document.index + 14) : [];
   if (challengeHeading.test(windowTitle)) return { page: "challenge" };
   let embeddedDepth = null;
@@ -79,16 +90,20 @@ export function inspectChrome(state, doi, title = "") {
     const label = line.trim().match(/^\d+ (?:heading|text|paragraph) (.*)$/)?.[1];
     if (label && challengePrompt.test(label)) return { page: "challenge" };
   }
-  if (!address || unavailableHeading.test(windowTitle)) return { page: "unavailable" };
+  if (unavailableHeading.test(windowTitle) || (currentUrl && !/^https?:\/\//i.test(currentUrl))) return { page: "unavailable" };
   if (browserControls.some(line => /\bbutton\s+(?:Stop loading|停止加载)\b/.test(line)) ||
-      /^(?:www\.)?(?:dx\.)?doi\.org\//i.test(address.replace(/^https:\/\//i, ""))) {
+      /^https?:\/\/(?:www\.)?(?:dx\.)?doi\.org\//i.test(currentUrl || "")) {
     return { page: "loading" };
   }
   const expectedTitle = normalizeTitle(title);
   const titleMatches = expectedTitle.length >= 12 && normalizeTitle(windowTitle).includes(expectedTitle);
-  const secureDocument = document?.url.startsWith("https://");
-  if (!secureDocument || (!linkHasDoi(document.url, doi) && (!titleMatches || hasDoiInLink(document.url)))) {
+  const doiMatches = currentUrl && linkHasDoi(currentUrl, doi);
+  if ([address, document?.url].some(url => url && hasDoiInLink(url) && !linkHasDoi(url, doi))) {
     return { page: "unverified" };
+  }
+  const activeDocument = document?.url && (!address || addressMatch);
+  if (!activeDocument || !currentUrl.startsWith("https://") || (!doiMatches && !titleMatches)) {
+    return { page: "unconfirmed" };
   }
   const matches = browserControls.flatMap(line => {
     const match = line.match(/^(\d+) button Save to Zotero \(([^)]+)\).*\bID: view_1009\s*$/);
@@ -152,9 +167,18 @@ export async function acquireInDesktopChrome(sky, paper, options = {}) {
   } = options;
   const doi = normalizeDoi(paper.doi);
   const result = { doi, url: `https://doi.org/${doi.split("/").map(encodeURIComponent).join("/")}` };
+  if (title) result.title = title;
   if (paper.pdf_path) result.pdf_path = paper.pdf_path;
   const report = (status, extra) => ({ ...result, status, ...extra });
   const getNextStep = () => paper.pdf_path ? "attach_saved_pdf" : "needs_computer_use";
+  const reportPage = (page) => {
+    if (page === "challenge") return report("needs_human", { page });
+    if (page !== "unconfirmed" || inspectOnly) return report("page_unverified", { page });
+    if (paper.pdf_path) {
+      return report(paper.metadata_status === "present" && paper.item_key ? "attach_saved_pdf" : "metadata_pending", { page });
+    }
+    return report("needs_computer_use", { page, verification_required: "pdf_title" });
+  };
 
   if (["already_has", "attached"].includes(paper.status)) return report(paper.status);
   if (!sky?.list_apps || !sky.get_window || !sky.get_window_state || !sky.click) return report("desktop_tool_unavailable");
@@ -197,12 +221,10 @@ export async function acquireInDesktopChrome(sky, paper, options = {}) {
       const state = await sky.get_window_state({ window, include_text: true, include_screenshot: false });
       window = state.window;
       observation = inspectChrome(state, doi, title);
-      if (observation.page === "article" || Date.now() >= deadline) break;
+      if (["article", "unconfirmed", "unavailable", "unverified"].includes(observation.page) || Date.now() >= deadline) break;
       await delay(pollMs);
     } while (true);
-    if (observation.page !== "article") {
-      return report(observation.page === "challenge" ? "needs_human" : "page_unverified", { page: observation.page });
-    }
+    if (observation.page !== "article") return reportPage(observation.page);
     if (inspectOnly) return report("article_ready", { connector_visible: observation.connector !== null });
     const before = await checkZotero(doi);
     if (before.status === "already_has") return report("already_has", { zotero: before });
@@ -222,7 +244,7 @@ export async function acquireInDesktopChrome(sky, paper, options = {}) {
     const current = await sky.get_window_state({ window, include_text: true, include_screenshot: false });
     window = current.window;
     const ready = inspectChrome(current, doi, title);
-    if (ready.page !== "article") return report(ready.page === "challenge" ? "needs_human" : "page_unverified");
+    if (ready.page !== "article") return reportPage(ready.page);
     if (ready.connector === null) return report(paper.pdf_path ? "metadata_pending" : "needs_computer_use", { connector: "unavailable" });
     try {
       await sky.click({ window, element_index: ready.connector });

@@ -30,8 +30,28 @@ def _normalize_doi(value: str) -> str:
     return _strip_doi_prefix(unquote(value).casefold()).rstrip(".,;)")
 
 
-def verify_pdf(path: Path, doi: str, title: str = "") -> str | None:
+def _matches_exact_title(front_page: str, metadata_title: str, expected: str) -> bool:
+    if _normalize_text(metadata_title).replace(" ", "") == expected:
+        return True
+
+    # A printed title can occupy several contiguous lines.
+    lines = [_normalize_text(line).replace(" ", "") for line in front_page.splitlines()]
+    for start in range(len(lines)):
+        candidate = ""
+        for line in lines[start:]:
+            candidate += line
+            if not expected.startswith(candidate):
+                break
+            if candidate == expected:
+                return True
+    return False
+
+
+def verify_pdf(path: Path, doi: str, title: str = "", *, require_title: bool = False) -> str | None:
     """Return an explanation if the first pages cannot verify the main PDF."""
+    if require_title and not any(character.isalnum() for character in title):
+        return "Provide a trusted paper title to verify the PDF."
+
     try:
         with Path(path).open("rb") as stream:
             if stream.read(5) != b"%PDF-":
@@ -59,10 +79,13 @@ def verify_pdf(path: Path, doi: str, title: str = "") -> str | None:
         return "The PDF appears to contain supplementary material."
 
     target_doi = _normalize_doi(doi)
-    title_matches = len(target_title) >= 12 and (
-        title_characters == _normalize_text(metadata_title).replace(" ", "")
-        or title_characters in normalized_text.replace(" ", "")
-    )
+    if require_title:
+        title_matches = _matches_exact_title(front_pages[0], metadata_title, title_characters)
+    else:
+        title_matches = len(target_title) >= 12 and (
+            title_characters == _normalize_text(metadata_title).replace(" ", "")
+            or title_characters in normalized_text.replace(" ", "")
+        )
     if target_doi:
         explicit_dois = {_normalize_doi(value) for value in _LABELLED_DOI.findall(front_pages[0])}
         if metadata_doi:
@@ -72,14 +95,17 @@ def verify_pdf(path: Path, doi: str, title: str = "") -> str | None:
         ):
             return "The document identifies itself with a different DOI."
 
-        doi_matches = {_normalize_doi(value) for page in front_pages for value in _DOI.findall(page)}
-        doi_matches.update(explicit_dois)
-        if target_doi in doi_matches:
-            return None
-        arxiv_prefix = "10.48550/arxiv."
-        if target_doi.startswith(arxiv_prefix) and target_doi.removeprefix(arxiv_prefix) in _ARXIV_ID.findall(leading_pages[0]):
-            return None
+        if not require_title:
+            doi_matches = {_normalize_doi(value) for page in front_pages for value in _DOI.findall(page)}
+            doi_matches.update(explicit_dois)
+            if target_doi in doi_matches:
+                return None
+            arxiv_prefix = "10.48550/arxiv."
+            if target_doi.startswith(arxiv_prefix) and target_doi.removeprefix(arxiv_prefix) in _ARXIV_ID.findall(leading_pages[0]):
+                return None
 
     if title_matches:
         return None
+    if require_title:
+        return "The PDF title could not be matched to the trusted paper title."
     return "The PDF could not be matched to the target DOI or title. Review the local file before attaching."

@@ -12,16 +12,16 @@ const absent = { status: "not_in_zotero" };
 const failed = { status: "failed" };
 const savedPdf = "C:/Downloads/open-access-article.pdf";
 
-function state({ title = paper.title, url = articleUrl, connector = true, content = "" } = {}) {
+function state({ title = paper.title, url = articleUrl, address = url, connector = true, content = "" } = {}) {
   return {
     window: { ...paperWindow, title: `${title} - Google Chrome` },
     accessibility: {
       tree: [
         "1 pane Browser",
         "  2 toolbar Toolbar ID: view_1000",
-        `    3 text field Address and search bar Value: ${url.slice(8)} ID: view_1012`,
+        `    3 text field Address and search bar${address ? ` Value: ${address.slice(8)}` : ""} ID: view_1012`,
         connector ? "    4 button Save to Zotero (Atypon Journals) ID: view_1009" : "    4 button Extensions",
-        `  5 document ${title} Value: ${url} ID: RootWebArea`,
+        `  5 document ${title}${url ? ` Value: ${url}` : ""} ID: RootWebArea`,
         ...content.split("\n").filter(Boolean),
       ].join("\n"),
     },
@@ -106,8 +106,37 @@ test("does not match partial DOI paths or Connector lookalikes inside the page",
 
 test("matches a known title when the publisher's article URL has no DOI", () => {
   const article = state({ url: "https://publisher.example/science/article/pii/S123456789" });
-  assert.deepEqual(inspectChrome(article, paper.doi), { page: "unverified" });
+  assert.deepEqual(inspectChrome(article, paper.doi), { page: "unconfirmed" });
   assert.deepEqual(inspectChrome(article, paper.doi, paper.title), { page: "article", connector: 4 });
+});
+
+test("reads the active Chrome document URL if the address bar omits it", () => {
+  assert.deepEqual(inspectChrome(state({ address: null }), paper.doi), { page: "article", connector: 4 });
+  const mismatch = state({ url: `${articleUrl}2`, address: articleUrl });
+  assert.deepEqual(inspectChrome(mismatch, paper.doi, paper.title), { page: "unverified" });
+});
+
+test("allows the same-window download and requires PDF title verification when Chrome cannot confirm the URL", async () => {
+  const hiddenUrl = state({ url: null });
+  const { sky, options, calls } = mockDesktop(hiddenUrl);
+  const result = await acquireInDesktopChrome(sky, paper, { ...options, libraryChecked: true });
+  assert.equal(result.status, "needs_computer_use");
+  assert.equal(result.window_id, paperWindow.id);
+  assert.equal(result.verification_required, "pdf_title");
+  assert.equal(result.title, paper.title);
+  assert.deepEqual(calls.check, []);
+  assert.deepEqual(calls.click, []);
+  const inspect = await acquireInDesktopChrome(sky, paper, { ...options, inspectOnly: true, windowId: result.window_id });
+  assert.equal(inspect.status, "page_unverified");
+});
+
+test("a challenge still blocks the download handoff when the browser URL is unavailable", async () => {
+  const challenge = state({ url: null, content: "    6 heading Verify you are human" });
+  const { sky, options, calls } = mockDesktop(challenge);
+  const result = await acquireInDesktopChrome(sky, paper, options);
+  assert.equal(result.status, "needs_human");
+  assert.deepEqual(calls.check, []);
+  assert.deepEqual(calls.click, []);
 });
 
 test("waits on an active CAPTCHA and resumes in the same window once the article is visible", async () => {

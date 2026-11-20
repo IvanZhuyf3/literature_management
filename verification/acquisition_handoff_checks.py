@@ -28,7 +28,7 @@ OA_URL = "https://repository.example.org/article/123"
 REPO = Path(__file__).resolve().parent.parent
 
 
-def write_pdf_fixture(path: Path, doi: str, *, title: str = "") -> None:
+def write_pdf_fixture(path: Path, doi: str, *, title: str = "", metadata_title: str = "") -> None:
     """Write a small, structurally valid one-page PDF."""
     pdf = bytearray(b"%PDF-1.4\n")
     text_lines = title.splitlines()
@@ -44,6 +44,10 @@ def write_pdf_fixture(path: Path, doi: str, *, title: str = "") -> None:
         f"<</Length {len(content)}>>\nstream\n".encode() + content + b"endstream",
         b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>",
     ]
+    info = ""
+    if metadata_title:
+        objects.append(f"<</Title ({metadata_title})>>".encode())
+        info = f" /Info {len(objects)} 0 R"
     offsets = []
     for index, body in enumerate(objects, start=1):
         offsets.append(len(pdf))
@@ -53,7 +57,7 @@ def write_pdf_fixture(path: Path, doi: str, *, title: str = "") -> None:
     pdf.extend(f"xref\n0 {size}\n0000000000 65535 f \n".encode())
     for offset in offsets:
         pdf.extend(f"{offset:010d} 00000 n \n".encode())
-    pdf.extend(f"trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n".encode())
+    pdf.extend(f"trailer\n<</Size {size} /Root 1 0 R{info}>>\nstartxref\n{xref}\n%%EOF\n".encode())
     path.write_bytes(pdf)
 
 
@@ -118,8 +122,59 @@ class AcquisitionHandoffChecks(unittest.TestCase):
 
     def test_pdf_title_with_a_wrapped_hyphenated_word_matches(self):
         path = self.valid_pdf.with_name("wrapped-title.pdf")
+        title = "A Four-Dimensional Design Framework"
         write_pdf_fixture(path, "", title="A Four-\nDimensional Design Framework")
-        self.assertIsNone(verify_pdf(path, DOI, "A Four-Dimensional Design Framework"))
+        self.assertIsNone(verify_pdf(path, DOI, title))
+        self.assertIsNone(verify_pdf(path, DOI, title, require_title=True))
+
+    def test_required_title_rejects_doi_only_and_title_substrings(self):
+        title = "Modeling Optical Coherence"
+        self.assertIsNone(verify_pdf(self.valid_pdf, DOI, title))
+        self.assertIsNotNone(verify_pdf(self.valid_pdf, DOI, title, require_title=True))
+        path = self.valid_pdf.with_name("longer-title.pdf")
+        write_pdf_fixture(path, DOI, title=f"{title} in dynamic media")
+        self.assertIsNotNone(verify_pdf(path, DOI, title, require_title=True))
+
+    def test_required_title_accepts_short_exact_matches(self):
+        path = self.valid_pdf.with_name("short-printed-title.pdf")
+        write_pdf_fixture(path, "", title="Tides")
+        self.assertIsNone(verify_pdf(path, DOI, "Tides", require_title=True))
+        path = self.valid_pdf.with_name("short-metadata-title.pdf")
+        write_pdf_fixture(path, "", metadata_title="Tides")
+        self.assertIsNone(verify_pdf(path, DOI, "Tides", require_title=True))
+
+    def test_required_title_rejects_an_explicit_doi_conflict(self):
+        path = self.valid_pdf.with_name("matching-title-conflicting-doi.pdf")
+        write_pdf_fixture(path, DOI + "-another-paper", title="Modeling Optical Coherence")
+        error = verify_pdf(path, DOI, "Modeling Optical Coherence", require_title=True)
+        self.assertIn("different DOI", error)
+
+    def test_verify_pdf_cli_reports_title_verification_without_zotero(self):
+        title = "Read-only PDF Verification"
+        path = self.valid_pdf.with_name("read-only-title.pdf")
+        write_pdf_fixture(path, "", title=title)
+        cases = ((path, title, "verified"), (self.valid_pdf, title, "failed"), (path, "! ?", "failed"))
+        for candidate, expected_title, status in cases:
+            with self.subTest(status=status, title=expected_title):
+                argv = ["lit", "verify-pdf", DOI, "--pdf", str(candidate), "--title", expected_title, "--json"]
+                stdout = StringIO()
+                with (
+                    patch.object(sys, "argv", argv),
+                    patch.object(LocalZotero, "from_config", side_effect=AssertionError("Unexpected Zotero access")),
+                    redirect_stdout(stdout),
+                ):
+                    if status == "verified":
+                        cli.main()
+                    else:
+                        with self.assertRaises(SystemExit) as exit:
+                            cli.main()
+                        self.assertEqual(exit.exception.code, 1)
+                result = json.loads(stdout.getvalue())
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["pdf_path"], str(candidate))
+                self.assertEqual(result["title"], expected_title)
+                if status == "failed":
+                    self.assertTrue(result["error"])
 
     def test_quick_reuses_crossref_title_for_an_oa_pdf_without_a_doi(self):
         self.local.find_by_doi.return_value = None

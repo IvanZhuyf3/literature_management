@@ -8,6 +8,7 @@ lit/cli.py — 单一 CLI 入口。
     lit quick <DOI|collection>    查询开放获取来源并挂载找到的 PDF
     lit attach <DOI|collection>   返回待浏览的论文链接
     lit attach <DOI> --pdf FILE   挂载已下载的本地 PDF
+    lit verify-pdf <DOI> --pdf FILE --title TITLE   只读核验 PDF 标题
     lit pdf <DOI>                 查本地 PDF 路径
     lit parse <pdf_path>          MinerU 解析 PDF → Markdown
     lit digest <collection>       生成消化报告
@@ -78,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=None, help="最多返回的待处理篇数（仅批量）")
     p.add_argument("--pdf", type=Path, help="已下载的本地 PDF 路径（仅单篇）")
     p.add_argument("--item-key", help="目标 Zotero 条目 key（仅单篇，校验 DOI）")
+    p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
+
+    # ── verify-pdf ──
+    p = sub.add_parser("verify-pdf", help="只读核验本地 PDF 与可信论文标题")
+    p.add_argument("doi", help="目标论文 DOI")
+    p.add_argument("--pdf", type=Path, required=True, help="本次下载的 PDF 路径")
+    p.add_argument("--title", required=True, help="来自可信论文元数据的标题")
     p.add_argument("--json", action="store_true", help="输出机器可读的 JSON")
 
     # ── parse ──
@@ -242,6 +250,34 @@ def main():
                 f"待处理 {len(result['results'])} 篇，跳过 {result['skipped_no_doi']} 篇无 DOI 记录。"
             )
         if result["status"] in ("failed", "not_in_zotero"):
+            sys.exit(1)
+
+    elif args.command == "verify-pdf":
+        from lit.core.pdf_identity import verify_pdf
+
+        doi = args.doi.strip()
+        title = args.title.strip()
+        path = args.pdf
+        try:
+            path = path.expanduser().absolute()
+            error = (
+                verify_pdf(path, doi, title, require_title=True)
+                if _is_doi(doi)
+                else "Provide a DOI to verify the PDF."
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            error = str(exc) or "The PDF could not be opened and read."
+        result = {"doi": doi, "pdf_path": str(path), "title": title, "status": "verified"}
+        if error:
+            result.update(status="failed", error=error)
+
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        elif error:
+            console.print(error, markup=False)
+        else:
+            console.print(f"✓ PDF 标题已核验  {path}", markup=False)
+        if error:
             sys.exit(1)
 
     elif args.command == "parse":

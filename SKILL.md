@@ -13,7 +13,7 @@ Zotero 保存条目、附件和 collection。CLI 可以独立运行，浏览器�
 1. **尝试直连和 OA。** 运行 `python -m lit quick <DOI> --json`。Zotero 已有核验通过的主文时直接复用。其余情况依次尝试 Crossref 全文链接、arXiv 和 OpenAlex OA 候选，OpenAlex 查询失败时可用已配置的 Unpaywall 回退。CLI 核验 PDF 可读性及身份。已有登记条目时尝试挂载，尚无条目时保留已核验 PDF 的 `pdf_path`，再进入 Connector 阶段。
 2. **读取 Sci-Hub 待办。** `quick` 未取得可核验 PDF 时，`pending_sources` 依次列出 `Sci-Hub`、`Zotero Connector`、`Computer Use`。对已核验过的条目省去 Connector 登记。Sci-Hub 只作为待办报告，旧镜像下载模块已退役。记录待办后继续处理当前可执行的渠道。
 3. **在桌面 Chrome 使用 Zotero Connector。** 保持 Zotero 桌面端开启，在目标库按 DOI 查重，确认目标 collection。Codex Windows 按下节调用桌面 Chrome 适配器。Connector 已取得且 Zotero 已核验附件时结束获取。已有直连阶段保留的 PDF 时，继续用该文件挂载。无浏览器的元数据任务可用 `python -m lit import <DOI或URL>`。
-4. **在同一桌面 Chrome 窗口用 Computer Use 补全文。** 在当前会话有访问权的出版商或机构页面核对题名或 DOI，从题名附近文字、按钮可访问名称或提示文字定位主文 PDF。可以在另一个已验证的 OA 落地页继续，优先复用原窗口。点击网页下载控件前，先记录当前下载列表。点击后页面可能留在原处并开始下载，也可能打开 PDF 阅读器或新标签。如果打开阅读器，定位阅读器工具栏 `Download`，下载原始副本。两条分支都以 Chrome 下载记录中的本次已完成文件为准，核对本地位置和文件身份。需要用户验证时保留浏览器窗口，访问不可用时保留 DOI 和原因。
+4. **在同一桌面 Chrome 窗口用 Computer Use 补全文。** 在当前会话有访问权的出版商或机构页面，从题名附近文字、按钮可访问名称或提示文字定位主文 PDF。能读取页面 URL 和题名时先核对。也可在另一个已验证的 OA 落地页继续，优先复用原窗口。点击网页下载控件前，先记录当前下载列表。点击后页面可能留在原处并开始下载，也可能打开 PDF 阅读器或新标签。如果打开阅读器，定位阅读器工具栏 `Download`，下载原始副本。两条分支都以 Chrome 下载记录中的本次已完成文件为准，核对本地位置和文件身份。需要用户验证或桌面工具停止时保留窗口、DOI 和原因。
 5. **挂载本次取得的文件。** 对直连阶段保留的 PDF 或本次桌面 Chrome 下载，运行 `python -m lit attach <DOI> --pdf "<本地路径>" --json`。已知条目 key 时可加 `--item-key <key>`，CLI 会核对它与 DOI 是否匹配。保留待挂载文件和错误信息，供重试或在 Zotero 中手动添加。逐家出版商维护的适配器已退出论文获取流程。
 
 ## Codex Windows 桌面 Chrome 交接
@@ -24,6 +24,7 @@ Zotero 保存条目、附件和 collection。CLI 可以独立运行，浏览器�
 |------|-----------|
 | 首次检查页面 | `inspectOnly: true` 只导航或检查页面身份和 Connector 可见性。`article_ready` 返回 `window_id` 和 `connector_visible`。 |
 | 人机验证 | `needs_human` 时让用户在当前窗口处理。之后把返回的 `window_id` 作为 `windowId` 重新调用，继续检查同一页面。 |
+| 页面身份无法确认 | `needs_computer_use` 加 `verification_required: "pdf_title"` 时，在同一窗口尝试下载。文件下载完成后执行 `python -m lit verify-pdf <DOI> --pdf "<路径>" --title "<可信题名>" --json`。优先使用交接返回的 `title`，也可按目标 DOI 从 Zotero 或 Crossref 获取题名。`verified` 后才挂载。 |
 | 准备点击 Connector | 先核对实际保存目标和 Zotero 条目，再传 `libraryChecked: true`。本地 API 无法查询时，只有在运行中的 Zotero 目标库手工按 DOI 确认无条目后，才同时传 `verifiedMissing: true`。 |
 | Connector 已点击 | 轮询附件或检查结果时使用 `afterConnector: true` 和原 `windowId`，该调用只轮询 Zotero。结果依旧未验证时先在 Zotero 界面检查。 |
 | Connector 结果 | `already_has` 表示验证通过。`attach_saved_pdf` 交给 `lit attach --pdf`，直接使用此前保留的 `pdf_path`。`needs_computer_use` 交给同一窗口的桌面 Computer Use。`needs_zotero_check`、`metadata_pending` 或 `connector_unverified` 提示先核对 Zotero。 |
