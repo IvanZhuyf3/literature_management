@@ -13,7 +13,7 @@ Zotero 保存条目、附件和 collection。CLI 可以独立运行，浏览器�
 1. **检查 Zotero 并保存条目。** 先按 DOI 检查目标库，可运行 `python -m lit attach <DOI> --json`。已有 PDF 时直接复用。缺条目时，在装有 Zotero Connector 的宿主浏览器打开论文页面，保持 Zotero 桌面端开启，通过工具栏或已验证可用的扩展快捷键保存。快捷键取决于浏览器配置，网页收到按键不代表 Connector 已触发。核对保存目标、DOI 和附件。Connector 已取得全文时，结束获取。无浏览器的任务可以用 `python -m lit import <DOI或URL>` 注册元数据。
 2. **尝试直连全文。** 对仍缺 PDF 的条目运行 `python -m lit quick <DOI> --json`。依次尝试 Crossref 全文链接、arXiv 和 OpenAlex OA 候选。OpenAlex 查询失败时可用已配置的 Unpaywall 回退。取得候选后，CLI 核验 PDF 可读性和论文身份，再尝试挂载。
 3. **读取待处理渠道。** 直连未命中时，`pending_sources` 依次列出 `Sci-Hub`、`Computer Use`。`Sci-Hub` 是待处理阶段，旧原生下载模块已退出自动获取流程。继续处理当前可用的渠道。
-4. **在浏览器补全文。** 使用宿主的 Computer Use，在当前会话有访问权的出版商或机构页面下载主文 PDF。可从 `landing_urls` 选择相关 OA 落地页，也可从 `url` 打开 DOI 页面。若需要新的机构登录或页面拒绝访问，记录 DOI 和待处理原因。
+4. **在浏览器补全文。** 使用宿主的 Computer Use，在当前会话有访问权的出版商或机构页面下载主文 PDF。可从 `landing_urls` 选择相关 OA 落地页，也可从 `url` 打开 DOI 页面。先核对题名或 DOI，从题名附近的文本和可访问名称定位主文 PDF。宿主支持下载事件时，先监听，再单击下载控件。原页面保持打开也可能已下载。如果操作打开了 PDF 阅读器，再检查阅读器的下载控件。自动验证页可有界等待正常跳转，需要交接或访问不可用时，记录 DOI 和待处理原因。
 5. **挂载下载文件。** 确认下载已完成，从宿主取得本次 PDF 的本地路径。运行 `python -m lit attach <DOI> --pdf "<本地路径>" --json`。已知条目 key 时可加 `--item-key <key>`，CLI 会核对它与 DOI 是否匹配。保留待挂载文件和错误信息，供重试或在 Zotero 中手动添加。逐家出版商维护的适配器已退出论文获取流程。
 
 ## 批量获取
