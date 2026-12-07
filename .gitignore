@@ -35,6 +35,7 @@ cache/mineru/
 # Local acquisition verification and batch state
 verification/*.txt
 verification/refactor-cli-*.json
+verification/management-fixtures/
 .batch.pid
 .batch.stop
 

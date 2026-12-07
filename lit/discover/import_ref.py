@@ -150,7 +150,7 @@ def _extract_doi_from_text(text: str) -> str:
     return text
 
 
-def _extract_metadata_from_html(url: str) -> dict:
+def _extract_metadata_from_html(url: str, *, enrich: bool = True) -> dict:
     """Fetch page HTML, parse citation meta tags, enrich via CrossRef.
 
     Replicates the logic from ``zot.py:extract_metadata`` without depending on
@@ -163,7 +163,7 @@ def _extract_metadata_from_html(url: str) -> dict:
 
     # 1. Fetch page HTML
     try:
-        resp = requests.get(
+        with requests.get(
             url,
             headers={
                 "User-Agent": (
@@ -172,9 +172,13 @@ def _extract_metadata_from_html(url: str) -> dict:
                 )
             },
             timeout=30,
-        )
-        resp.raise_for_status()
-        html = resp.text
+            stream=True,
+        ) as resp:
+            resp.raise_for_status()
+            content_type = resp.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type not in {"text/html", "application/xhtml+xml"}:
+                return meta
+            html = resp.text
     except Exception as e:
         console.print(f"[yellow]⚠ Could not fetch page for metadata: {e}[/yellow]")
         return meta
@@ -226,7 +230,7 @@ def _extract_metadata_from_html(url: str) -> dict:
 
     # 3. CrossRef enrichment if DOI found
     doi = meta.get("DOI", "")
-    if doi:
+    if doi and enrich:
         cr = fetch_metadata(doi)
         if cr:
             for key in ("title", "journal", "year", "volume", "issue", "pages",

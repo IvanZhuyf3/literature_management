@@ -14,6 +14,7 @@ import yaml
 from rich.console import Console
 
 console = Console()
+USER_ROOT = Path.home()
 
 _cache: dict | None = None
 _SKILL_BASE: Path | None = None

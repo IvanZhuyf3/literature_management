@@ -191,6 +191,7 @@ def _extract_work(msg: dict) -> dict:
     # --- Authors ---
     authors_raw = msg.get("author") or []
     authors: list[str] = []
+    creators: list[dict] = []
     for a in authors_raw:
         given = a.get("given", "")
         family = a.get("family", "")
@@ -198,6 +199,10 @@ def _extract_work(msg: dict) -> dict:
             authors.append(f"{given} {family}".strip())
         elif given:
             authors.append(given)
+        if given or family:
+            creators.append({"creatorType": "author", "firstName": given, "lastName": family})
+        elif a.get("name"):
+            creators.append({"creatorType": "author", "name": a["name"]})
 
     # --- Journal / container ---
     container = msg.get("container-title") or []
@@ -231,14 +236,18 @@ def _extract_work(msg: dict) -> dict:
 
     return {
         "doi": doi,
+        "type": msg.get("type", ""),
+        "subtype": msg.get("subtype", ""),
         "title": title,
         "authors": authors,
+        "creators": creators,
         "journal": journal,
         "year": year,
         "volume": volume,
         "issue": issue,
         "pages": pages,
         "ISSN": issn,
+        "ISBN": (msg.get("ISBN") or [""])[0],
         "abstract": abstract,
         "publisher": publisher,
         "url": url,

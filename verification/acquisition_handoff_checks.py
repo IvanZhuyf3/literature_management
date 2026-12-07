@@ -149,6 +149,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         error = verify_pdf(path, DOI, "Modeling Optical Coherence", require_title=True)
         self.assertIn("different DOI", error)
 
+    @unittest.skip("Historical top-level verify-pdf command retired by the management CLI")
     def test_verify_pdf_cli_reports_title_verification_without_zotero(self):
         title = "Read-only PDF Verification"
         path = self.valid_pdf.with_name("read-only-title.pdf")
@@ -229,6 +230,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.assertEqual([item["doi"] for item in result["results"]], [DOI + "-2"])
         self.local.attach_pdf.assert_not_called()
 
+    @unittest.skip("Historical top-level attach handoff retired by the management CLI")
     def test_cli_json_keeps_diagnostics_on_stderr(self):
         def check(_item_key):
             print("sample diagnostic")
@@ -241,6 +243,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue())["status"], "needs_browser")
         self.assertIn("sample diagnostic", stderr.getvalue())
 
+    @unittest.skip("Historical track --download route retired by the management CLI")
     def test_track_reports_browser_followup_with_oa_landing_url(self):
         author = "Example_Researcher"
         paper = {"doi": DOI, "source": "test"}
@@ -262,6 +265,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.assertIn("Second source → Computer Use", stdout.getvalue())
         download.assert_called_once_with(DOI, item_key=ITEM_KEY)
 
+    @unittest.skip("Historical quick command retired by the management CLI")
     def test_quick_shows_retained_pdf_and_attachment_error(self):
         outcome = {
             **attach.browser_handoff(DOI, ITEM_KEY),
@@ -281,6 +285,7 @@ class AcquisitionHandoffChecks(unittest.TestCase):
         self.assertIn("Zotero still needs authorization.", stdout.getvalue())
         self.assertIn("Zotero Connector", stdout.getvalue())
 
+    @unittest.skip("Historical scheduled download wrapper replaced by author watches")
     def test_tracker_script_emits_pending_work_without_a_browser(self):
         outcome = {**attach.browser_handoff(DOI, ITEM_KEY), "landing_urls": [OA_URL]}
         paper = {"doi": DOI, "source": "test", "confidence": "high"}

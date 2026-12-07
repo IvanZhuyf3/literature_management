@@ -1,52 +1,13 @@
-# Literature Skill 配置文件模板
-# 复制为 config.yaml 并填入你的凭据
+# 如果要覆盖默认值，复制为 config.yaml。
 
-# 旧 Scholar/调试工具的可选设置。论文获取由当前 Agent 的浏览器操作。
-chrome:
-  cdp_url: "http://127.0.0.1:9222"
-  # Chromium 浏览器路径
-  chrome_path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
-  # 用户数据目录（保留登录状态）
-  user_data_dir: "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data"
-  warmup_url: "https://en.wikipedia.org/wiki/Special:Random"
-
-download:
-  temp_dir: ""
-  timeout: 120
-
-rate:
-  min_delay: 60
-  max_delay: 180
-  session_limit: 20
-  reading_time_min: 15
-  reading_time_max: 45
-  pre_click_delay_min: 5
-  pre_click_delay_max: 15
-
-debug:
-  enabled: true
-  screenshot_dir: "./debug_screenshots"
-  screenshot_on_failure: true
-
-# Zotero 桌面端默认使用当前个人库。下面的云端 API key 供旧 CLI 导入和显式云端回退使用。
-# 本地附件上传独立使用 LIT_ZOTERO_LOCAL_API_KEY 环境变量。
 zotero:
-  library_id: "YOUR_LIBRARY_ID"
-  api_key: "YOUR_API_KEY"
+  backend: "desktop"
   library_type: "user"
-  storage_path: "%USERPROFILE%/Zotero/storage"
-
-# OpenAlex DOI 查询和 OA 链接可免 key。官方托管的 PDF 下载按量计入 API 额度。
-# 可通过 OPENALEX_API_KEY 环境变量配置，环境变量优先。
-openalex:
+  library_id: "0"
+  # 书目写入可用 --authorize，或设置已获授权的 LIT_ZOTERO_LOCAL_API_KEY。
+  # 使用 Web API 做书目操作时，改用 backend: "web"，填真实 library_id 和 api_key。
   api_key: ""
 
-# OpenAlex 查询失败时，Unpaywall 用于备用 DOI 查询。填写联系邮件或设置 UNPAYWALL_EMAIL。
-unpaywall:
-  email: ""
-
-# Semantic Scholar API — 用于 lit track 增量检测
-# 有 key: 1 req/s 无限制。无 key: 100 req/5min
-# 申请: https://www.semanticscholar.org/product/api#api-key
 semantic_scholar:
+  # 也可以设置 SEMANTIC_SCHOLAR_API_KEY 环境变量。
   api_key: ""

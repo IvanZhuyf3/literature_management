@@ -94,6 +94,7 @@ class LocalZotero:
             raise ZoteroLocalError("Configure a numeric Zotero library ID and type user or group.")
         self._library = f"/{library_type}s/{library_id}"
         self._write_key = write_key
+        self._prompt_for_writes = False
         self._server_id: str | None = None
         self._session = session if session is not None else requests.Session()
         # Keep requests, including credentials and uploaded PDFs, on the local host.
@@ -108,6 +109,21 @@ class LocalZotero:
         if library_type == "user" and library_id == "YOUR_LIBRARY_ID":
             library_id = "0"
         return cls(library_id, library_type, os.getenv(_WRITE_KEY_ENV, "").strip())
+
+    def allow_write_prompt(self) -> None:
+        """Let an explicitly requested write ask Zotero to show its approval dialog."""
+        self._prompt_for_writes = True
+
+    def _request_write_key(self) -> str:
+        response = self._request(
+            "POST", "/local/authorize", json={"appName": "Literature Management"}, expected=(200, 403),
+        )
+        if response.status_code == 403:
+            raise ZoteroLocalError("Zotero did not approve this write.")
+        key = self._json(response, dict).get("key")
+        if not isinstance(key, str) or not key:
+            raise ZoteroLocalError("Zotero did not issue a write key.")
+        return key
 
     def _request(
         self,
@@ -124,13 +140,14 @@ class LocalZotero:
             request_headers["Zotero-Server-ID"] = self._server_id
         if write:
             if not self._server_id:
-                raise ZoteroLocalError("Attaching through the desktop API requires Zotero 10 or later.")
-            if not self._write_key:
+                raise ZoteroLocalError("Writing through the desktop API requires Zotero 10 or later.")
+            key = self._write_key or (self._request_write_key() if self._prompt_for_writes else None)
+            if not key:
                 raise ZoteroLocalError(
-                    f"Set {_WRITE_KEY_ENV} to an authorized Zotero desktop API key, "
-                    "or attach the stored PDF from the Zotero window."
+                    f"Use --authorize on a supported save command or set {_WRITE_KEY_ENV} "
+                    "to an authorized Zotero desktop API key."
                 )
-            request_headers["Zotero-API-Key"] = self._write_key
+            request_headers["Zotero-API-Key"] = key
         try:
             response = self._session.request(
                 method, _ORIGIN + "/api" + route, timeout=(3, 60),
@@ -142,7 +159,7 @@ class LocalZotero:
             ) from exc
         received_id = response.headers.get("Zotero-Server-ID")
         if self._server_id and received_id and received_id != self._server_id:
-            raise ZoteroLocalError("The Zotero library changed. Start a new acquisition attempt.")
+            raise ZoteroLocalError("The Zotero library changed. Start a new operation.")
         if received_id:
             self._server_id = received_id
         if response.status_code not in expected:
