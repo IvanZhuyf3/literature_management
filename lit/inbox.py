@@ -40,6 +40,23 @@ CREATE TABLE IF NOT EXISTS candidate_matches (
     PRIMARY KEY (candidate_id, watch_id, source, reason)
 );
 CREATE INDEX IF NOT EXISTS candidate_matches_by_watch ON candidate_matches(watch_id, candidate_id);
+CREATE TABLE IF NOT EXISTS daily_papers (
+    doi TEXT PRIMARY KEY REFERENCES candidates(doi),
+    title TEXT,
+    abstract TEXT,
+    source TEXT NOT NULL,
+    abstract_source TEXT,
+    publication_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'created', 'existing')),
+    item_key TEXT,
+    error TEXT,
+    acknowledged_at TEXT
+);
+CREATE TABLE IF NOT EXISTS daily_write_attempts (
+    doi TEXT PRIMARY KEY REFERENCES daily_papers(doi),
+    started_at TEXT NOT NULL,
+    recovered INTEGER NOT NULL DEFAULT 0 CHECK (recovered IN (0, 1))
+);
 """
 
 
@@ -58,10 +75,10 @@ def _state_path(path: str | Path | None) -> Path:
 
 
 @contextmanager
-def _connect(path: str | Path | None = None):
+def _connect(path: str | Path | None = None, *, timeout: float = 5):
     database = _state_path(path)
     database.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database)
+    connection = sqlite3.connect(database, timeout=timeout)
     try:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")

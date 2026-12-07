@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 import re
 from urllib.parse import quote, urlsplit
+
+import requests
 
 from lit.core import config
 from lit.core.crossref import fetch_metadata
@@ -124,12 +127,15 @@ def _add_collection(item: dict, collection_key: str) -> list[str]:
     return list(dict.fromkeys([*item["data"].get("collections", []), collection_key]))
 
 
+def _scope_allows_write(permissions: object) -> bool:
+    return isinstance(permissions, dict) and permissions.get("library") is True and permissions.get("write") is True
+
+
 class DesktopGateway:
     """Use Zotero Desktop's local API, including changes pending sync."""
 
     def __init__(self, local: LocalZotero | None = None):
         self.local = local if local is not None else LocalZotero.from_config()
-        self._unique_check_version: str | None = None
 
     def _request(self, method: str, path: str, **kwargs):
         try:
@@ -157,32 +163,10 @@ class DesktopGateway:
         return None if response.status_code == 404 else self._json(response, dict)
 
     def find_by_doi(self, doi: str) -> dict | None:
-        # DOI and Extra must be checked against the same snapshot used for a versioned save.
-        response = self._request("GET", "/items/top")
-        self._unique_check_version = response.headers.get("Last-Modified-Version")
-        return _exact_match(self._json(response, list), doi)
+        return _exact_match(self.items(), doi)
 
     def children(self, item_key: str) -> list[dict]:
         return self._json(self._request("GET", f"/items/{_object_key(item_key)}/children"), list)
-
-    def create_item(self, data: dict) -> dict:
-        if self._unique_check_version is None:
-            raise LibraryError("Zotero did not provide a library version for the DOI check. Retry before saving.")
-        response = self._request(
-            "POST", "/items", write=True, json=[data],
-            headers={"If-Unmodified-Since-Version": self._unique_check_version},
-        )
-        return _created(self._json(response, dict))
-
-    def add_to_collection(self, item: dict, collection_key: str) -> dict:
-        self._request(
-            "PATCH", f"/items/{_object_key(item['key'])}", write=True, expected=(204,),
-            json={"version": item["version"], "collections": _add_collection(item, collection_key)},
-        )
-        updated = self.get_item(item["key"])
-        if updated is None:
-            raise LibraryNotFound("Zotero no longer has the updated item.")
-        return updated
 
     def inspect_pdf(self, item_key: str):
         try:
@@ -202,7 +186,7 @@ class DesktopGateway:
 
 
 class WebGateway:
-    """Use explicitly configured Zotero.org API credentials for book-keeping."""
+    """Check, save, and confirm bibliographic writes on Zotero.org."""
 
     def __init__(self):
         from lit.core.zotero import _client
@@ -210,6 +194,9 @@ class WebGateway:
 
         if not config.has_web_credentials():
             raise LibraryUnavailable("Configure the Zotero library ID and API key for the web backend.")
+        self._settings = config.zotero()
+        if self._settings.get("library_type", "user") not in {"user", "group"}:
+            raise LibraryUnavailable("Set zotero.library_type to user or group.")
         self._client = _client()
         self._errors = zotero_errors
         self._unique_check_version: int | None = None
@@ -221,8 +208,74 @@ class WebGateway:
             raise LibraryNotFound("The Zotero Web API did not find the requested resource.") from exc
         except (self._errors.ConflictError, self._errors.PreConditionFailedError) as exc:
             raise LibraryError("The Zotero library changed. Recheck the item and retry.") from exc
+        except self._errors.UserNotAuthorisedError:
+            raise LibraryUnavailable("Check the Zotero Web API key and its library permissions.") from None
         except Exception as exc:
             raise LibraryUnavailable("Unable to complete the request to the Zotero Web API.") from exc
+
+    def check_write_access(self) -> dict:
+        """Check the configured key's target-library scope without making a write."""
+        settings = self._settings
+        library_type = settings.get("library_type", "user")
+        library_id = int(settings["library_id"])
+        info = self._preflight_object("/keys/current", settings["api_key"])
+        access = info.get("access")
+        if not isinstance(access, dict):
+            raise LibraryUnavailable("Zotero did not return Web API key permissions.")
+
+        user_id = info.get("userID")
+        if type(user_id) is not int or user_id < 1:
+            raise LibraryUnavailable("Zotero did not identify the Web API key owner.")
+        if library_type == "user":
+            if user_id != library_id:
+                raise LibraryUnavailable("The Web API key belongs to a different Zotero user.")
+            can_write = _scope_allows_write(access.get("user"))
+        else:
+            can_write = self._can_write_group(library_id, user_id, access.get("groups"), settings["api_key"])
+        if not can_write:
+            raise LibraryUnavailable("The Zotero Web API key needs read and write access to the configured library.")
+        return {"status": "ok", "library_type": library_type, "write_access": True}
+
+    def _can_write_group(self, group_id: int, user_id: int, groups: object, api_key: str) -> bool:
+        if not isinstance(groups, dict):
+            return False
+        if _scope_allows_write(groups.get(str(group_id))):
+            return True
+        if not _scope_allows_write(groups.get("all")):
+            return False
+
+        # An all-groups grant follows the user's role in the selected group.
+        group = self._preflight_object(f"/groups/{group_id}", api_key).get("data")
+        if not isinstance(group, dict) or group.get("id") != group_id:
+            return False
+        return (
+            group.get("owner") == user_id
+            or user_id in (group.get("admins") or [])
+            or (group.get("libraryEditing") == "members" and user_id in (group.get("members") or []))
+        )
+
+    @staticmethod
+    def _preflight_object(path: str, api_key: str) -> dict:
+        try:
+            response = requests.get(
+                f"https://api.zotero.org{path}",
+                headers={"Zotero-API-Version": "3", "Zotero-API-Key": api_key},
+                timeout=(3, 10),
+                allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise LibraryUnavailable("Could not reach Zotero to verify the Web API key.") from None
+        if response.status_code in {401, 403, 404}:
+            raise LibraryUnavailable("Zotero did not accept the configured Web API key or grant access to the library.")
+        if response.status_code != 200:
+            raise LibraryUnavailable(f"Zotero Web API key check returned HTTP {response.status_code}.")
+        try:
+            info = response.json()
+        except ValueError:
+            raise LibraryUnavailable("Zotero did not return Web API key permissions.") from None
+        if not isinstance(info, dict):
+            raise LibraryUnavailable("Zotero did not return Web API key permissions.")
+        return info
 
     def collections(self) -> list[dict]:
         return self._call(self._client.everything, self._call(self._client.collections))
@@ -242,10 +295,14 @@ class WebGateway:
 
     def find_by_doi(self, doi: str) -> dict | None:
         # Zotero.org quick search doesn't guarantee results from the dedicated DOI field.
+        self._unique_check_version = None
         first_page = self._call(self._client.top)
         version = self._client.request.headers.get("Last-Modified-Version")
-        self._unique_check_version = int(version) if version is not None else None
-        return _exact_match(self._call(self._client.everything, first_page), doi)
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,20}", version):
+            raise LibraryError("Zotero did not provide a valid library version for the DOI check. Retry before saving.")
+        match = _exact_match(self._call(self._client.everything, first_page), doi)
+        self._unique_check_version = int(version)
+        return match
 
     def children(self, item_key: str) -> list[dict]:
         return self._call(self._client.everything, self._call(self._client.children, item_key))
@@ -253,32 +310,26 @@ class WebGateway:
     def create_item(self, data: dict) -> dict:
         if self._unique_check_version is None:
             raise LibraryError("Zotero did not provide a library version for the DOI check. Retry before saving.")
-        return _created(self._call(
+        created = _created(self._call(
             self._client.create_items, [data], last_modified=self._unique_check_version,
         ))
+        return self._confirmed_item(created["key"], _item_doi(data), data.get("collections", []))
 
     def add_to_collection(self, item: dict, collection_key: str) -> dict:
         data = dict(item["data"], collections=_add_collection(item, collection_key))
         self._call(self._client.update_item, dict(item, data=data))
-        updated = self.get_item(item["key"])
-        if updated is None:
-            raise LibraryNotFound("Zotero no longer has the updated item.")
-        return updated
+        return self._confirmed_item(item["key"], _item_doi(item["data"]), [collection_key])
 
-    def inspect_pdf(self, item_key: str):
-        raise LibraryError("Use the desktop backend to attach and verify the local PDF in Zotero.")
-
-
-def _default_gateway() -> DesktopGateway | WebGateway:
-    backend = config.load(optional=True).get("zotero", {}).get("backend", "desktop")
-    if backend == "desktop":
-        try:
-            return DesktopGateway()
-        except ZoteroLocalError as exc:
-            raise LibraryUnavailable(str(exc)) from exc
-    if backend == "web":
-        return WebGateway()
-    raise LibraryUnavailable("Set zotero.backend to desktop or web.")
+    def _confirmed_item(self, item_key: str, doi: str, collections: list[str]) -> dict:
+        if not isinstance(item_key, str) or not _ITEM_KEY.fullmatch(item_key):
+            raise LibraryError("Zotero did not return a valid saved item key.")
+        item = self.get_item(item_key)
+        data = item.get("data") if isinstance(item, dict) else None
+        if not isinstance(data, dict) or item.get("key") != item_key or not _is_parent(data) or _item_doi(data) != doi:
+            raise LibraryError("Zotero did not confirm the saved item and DOI. Recheck before retrying.")
+        if any(collection not in data.get("collections", []) for collection in collections):
+            raise LibraryError("Zotero did not confirm the saved item in the selected collection. Recheck before retrying.")
+        return item
 
 
 def _new_item(meta: dict, doi: str, collection_key: str | None) -> dict:
@@ -322,19 +373,34 @@ def _new_item(meta: dict, doi: str, collection_key: str | None) -> dict:
 class Library:
     """List, inspect, and explicitly save papers without initiating PDF acquisition."""
 
-    def __init__(self, gateway=None, resolve_metadata=None, *, authorize: bool = False):
-        self.gateway = gateway if gateway is not None else _default_gateway()
-        if authorize:
-            if not isinstance(self.gateway, DesktopGateway):
-                raise LibraryError("Use --authorize with the Zotero desktop backend.")
-            self.gateway.local.allow_write_prompt()
+    def __init__(self, gateway=None, resolve_metadata=None, *, writer=None):
+        self._gateway = gateway
+        self._writer = writer if writer is not None else gateway
         self._resolve_metadata = resolve_metadata if resolve_metadata is not None else fetch_metadata
 
-    def _collection_key(self, target: str | None) -> str | None:
+    @property
+    def gateway(self):
+        if self._gateway is None:
+            try:
+                self._gateway = DesktopGateway()
+            except ZoteroLocalError as exc:
+                raise LibraryUnavailable(str(exc)) from exc
+        return self._gateway
+
+    def _write_gateway(self):
+        if self._writer is None:
+            self._writer = WebGateway()
+        return self._writer
+
+    def check_write_access(self) -> dict:
+        return self._write_gateway().check_write_access()
+
+    @staticmethod
+    def _collection_key(target: str | None, gateway) -> str | None:
         if target is None:
             return None
         target = target.strip()
-        collections = {item["key"]: item["data"] for item in self.gateway.collections()}
+        collections = {item["key"]: item["data"] for item in gateway.collections()}
         if target in collections:
             return target
         if "/" in target:
@@ -368,7 +434,7 @@ class Library:
     ) -> list[dict]:
         if limit is not None and limit < 1:
             raise LibraryError("Use a positive paper limit.")
-        collection_key = self._collection_key(collection)
+        collection_key = self._collection_key(collection, self.gateway)
         if query and (doi := _doi_from_reference(query)):
             item = self.gateway.find_by_doi(doi)
             if item is None or (collection_key and collection_key not in item["data"].get("collections", [])):
@@ -403,8 +469,9 @@ class Library:
         ]
         return paper
 
-    def save(self, source: str | dict, collection: str | None = None) -> dict:
-        collection_key = self._collection_key(collection)
+    def save(
+        self, source: str | dict, collection: str | None = None, *, before_create: Callable[[], None] | None = None,
+    ) -> dict:
         candidate = source if isinstance(source, dict) else {}
         if isinstance(source, dict):
             doi = _doi_from_reference(candidate.get("doi") or candidate.get("DOI") or "")
@@ -421,17 +488,22 @@ class Library:
         if not doi:
             raise LibraryError("Could not confirm a paper DOI. Provide the DOI or a confirmed candidate.")
 
-        item = self.gateway.find_by_doi(doi)
+        writer = self._write_gateway()
+        collection_key = self._collection_key(collection, writer)
+        item = writer.find_by_doi(doi)
         if item is not None:
             added = bool(collection_key and collection_key not in item["data"].get("collections", []))
             if added:
-                item = self.gateway.add_to_collection(item, collection_key)
+                item = writer.add_to_collection(item, collection_key)
             return dict(_paper(item), status="existing", collection_key=collection_key, collection_added=added)
 
         meta = candidate if candidate.get("itemType") or candidate.get("item_type") else self._resolve_metadata(doi)
         if not meta or _doi_from_reference(meta.get("doi") or meta.get("DOI") or "") != doi:
             raise LibraryError(f"Could not confirm bibliographic metadata for {doi}.")
-        item = self.gateway.create_item(_new_item(meta, doi, collection_key))
+        data = _new_item(meta, doi, collection_key)
+        if before_create is not None:
+            before_create()
+        item = writer.create_item(data)
         return dict(_paper(item), status="created", collection_key=collection_key, collection_added=bool(collection_key))
 
     def attach_pdf(self, target: str, path: str | Path) -> dict:

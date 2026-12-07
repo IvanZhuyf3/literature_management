@@ -38,6 +38,17 @@ def build_parser() -> argparse.ArgumentParser:
     run_watch = _command(watches, "run", _run_watch, "刷新订阅并记录新候选")
     run_watch.add_argument("watch_id", nargs="?", help="订阅 ID，省略时刷新全部")
     run_watch.add_argument("--limit", type=_positive_int, default=50, help="每个作者档案本次查询上限")
+    daily = _command(watches, "daily", _watch_daily, "自动收藏关注作者的新论文并返回待推送资料")
+    daily.add_argument("--date", help="运行日期 YYYY-MM-DD，默认使用本机日期")
+    daily.add_argument("--dry-run", action="store_true", help="预览候选，不写入 Zotero 或改变候选状态")
+    daily_ack = _command(watches, "daily-ack", _watch_daily_ack, "确认已整理进简报的论文")
+    daily_ack.add_argument("dois", metavar="DOI", nargs="+", help="简报中已整理的 DOI")
+    recommend = _command(watches, "recommend", _watch_recommend, "准备一位研究者的推荐与摘要证据")
+    view = recommend.add_mutually_exclusive_group()
+    view.add_argument("--summary", action="store_true", help="仅输出推荐资料与逐年覆盖率")
+    view.add_argument("--year", type=int, help="仅输出指定年份的入选论文及摘要")
+    recommend_ack = _command(watches, "recommend-ack", _watch_recommend_ack, "确认已整理的研究者推荐")
+    recommend_ack.add_argument("author_id", help="推荐结果中的 Semantic Scholar author_id")
 
     candidates = groups.add_parser("inbox", help="查看和处理候选文献").add_subparsers(dest="action", required=True)
     tray = _command(candidates, "list", _list_candidates, "列出候选及其命中依据")
@@ -46,7 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
     save = _command(candidates, "save", _save_candidate, "收藏明确选中的候选")
     save.add_argument("candidate_id", help="候选 ID")
     save.add_argument("--collection", help="Zotero 集合 key、名称或完整路径")
-    save.add_argument("--authorize", action="store_true", help="需要写入时，请 Zotero 桌面端弹出授权窗口")
     dismiss = _command(candidates, "dismiss", _dismiss_candidate, "将候选标为已忽略")
     dismiss.add_argument("candidate_id", help="候选 ID")
 
@@ -60,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     add = _command(library, "add", _library_add, "按 DOI 或链接直接收藏")
     add.add_argument("source", help="DOI 或论文网页链接")
     add.add_argument("--collection", help="Zotero 集合 key、名称或完整路径")
-    add.add_argument("--authorize", action="store_true", help="需要写入时，请 Zotero 桌面端弹出授权窗口")
+    _command(library, "check-write", _library_check_write, "检查目标库的 Web API 写权限，仅读取凭据权限")
     fetch = _command(library, "fetch", _library_fetch, "从 OA 或 arXiv 取得并核验 PDF")
     fetch.add_argument("paper", help="DOI、Zotero 条目 key 或 arXiv 标识")
     fetch.add_argument("--title", help="直接查询时提供已知的可信题名")
@@ -101,6 +111,52 @@ def _run_watch(args):
     return watch.run(args.watch_id, limit=args.limit)
 
 
+def _watch_daily(args):
+    from lit import daily
+
+    return daily.run(date=args.date, dry_run=args.dry_run)
+
+
+def _watch_daily_ack(args):
+    from lit import daily
+
+    return daily.acknowledge(args.dois)
+
+
+def _watch_recommend(args):
+    from lit import recommend
+
+    result = recommend.build_recommendation()
+    if result.get("status") != "recommended":
+        return result
+    researcher = result["researcher"]
+    identity = {key: value for key, value in researcher.items() if key != "shared_papers"}
+    if args.year is not None:
+        years = [year for year in result["years"] if year["year"] == args.year]
+        if not years:
+            raise ValueError(f"推荐资料不包含 {args.year} 年。")
+        return {**result, "researcher": identity, "years": years}
+    if args.summary:
+        years = []
+        for year in result["years"]:
+            papers = year["papers"]
+            coverage = {key: value for key, value in year.items() if key != "papers"}
+            coverage["paper_count"] = len(papers)
+            coverage["abstract_count"] = sum(bool(paper.get("abstract")) for paper in papers)
+            years.append(coverage)
+        identity["shared_papers"] = researcher["shared_papers"][:5]
+        return {**result, "researcher": identity, "years": years}
+    return result
+
+
+def _watch_recommend_ack(args):
+    from lit import recommend
+
+    if not recommend.acknowledge_recommendation(args.author_id):
+        return {"status": "not_found", "error": "找不到这位研究者的待确认推荐。"}
+    return {"status": "ok", "author_id": args.author_id}
+
+
 def _list_candidates(args):
     from lit import inbox
 
@@ -115,7 +171,7 @@ def _save_candidate(args):
     candidate = inbox.get_candidate(args.candidate_id)
     if candidate is None:
         raise ValueError(f"找不到候选 {args.candidate_id}")
-    result = Library(authorize=args.authorize).save(candidate, collection=args.collection)
+    result = Library().save(candidate, collection=args.collection)
     item_key = result["item_key"]
     saved = inbox.mark_saved(args.candidate_id, item_key=item_key)
     return {"status": "saved", "candidate": saved, "item_key": item_key, "library": result}
@@ -146,7 +202,13 @@ def _library_show(args):
 def _library_add(args):
     from lit.library import Library
 
-    return Library(authorize=args.authorize).save(args.source, collection=args.collection)
+    return Library().save(args.source, collection=args.collection)
+
+
+def _library_check_write(_args):
+    from lit.library import Library
+
+    return Library().check_write_access()
 
 
 def _library_fetch(args):
@@ -231,6 +293,13 @@ def _print_result(args, result):
             if run.get("error"):
                 print(f"  {run['error']}")
         _print_rows(result["new_candidates"], "本次没有首次发现的候选。")
+    elif args.group == "watch" and args.action == "daily":
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif (args.group == "watch" and args.action == "recommend" and result["status"] == "recommended"
+          and not args.summary and args.year is None):
+        from lit.recommend import render_recommendation
+
+        print(render_recommendation(result), end="")
     elif "watches" in result:
         _print_rows(result["watches"], "尚未配置作者订阅。")
     elif "candidates" in result:
@@ -268,4 +337,4 @@ def main(argv=None) -> int:
     except (LibraryError, ValueError, KeyError, OSError, sqlite3.Error) as exc:
         result = {"status": "failed", "error": str(exc)}
     _print_result(args, result)
-    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found", "not_configured"})
+    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found", "not_configured", "no_watches"})

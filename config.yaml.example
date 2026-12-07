@@ -1,11 +1,11 @@
 # 如果要覆盖默认值，复制为 config.yaml。
 
 zotero:
-  backend: "desktop"
   library_type: "user"
-  library_id: "0"
-  # 书目写入可用 --authorize，或设置已获授权的 LIT_ZOTERO_LOCAL_API_KEY。
-  # 使用 Web API 做书目操作时，改用 backend: "web"，填真实 library_id 和 api_key。
+  # 填 Zotero 账号设置显示的数字 User ID，群组库填 Group ID。
+  # 留空可以读本机个人库。入库需填写真实 ID 和目标库的 Web API 写权限 key。
+  library_id: ""
+  # 推荐通过 LIT_ZOTERO_WEB_API_KEY 环境变量传入。也可以填入此处。
   api_key: ""
 
 semantic_scholar:

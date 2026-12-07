@@ -53,27 +53,38 @@ def load(*, optional: bool = False) -> dict:
     return _cache
 
 
+def _web_zotero_settings() -> dict:
+    settings = dict(load(optional=True).get("zotero") or {})
+    settings["library_id"] = str(settings.get("library_id") or "").strip()
+    settings["api_key"] = (os.getenv("LIT_ZOTERO_WEB_API_KEY") or str(settings.get("api_key") or "")).strip()
+    return settings
+
+
+def _valid_web_library_id(library_id: str) -> bool:
+    return library_id.isascii() and library_id.isdecimal() and int(library_id) > 0
+
+
 def zotero() -> dict:
     """获取 zotero 配置段，含必填字段校验。
 
     Returns:
         已校验的 zotero 配置 dict（含 library_id, api_key, library_type 等）
     """
-    cfg = load()
-    z = cfg.get("zotero", {})
-    for key in ("library_id", "api_key"):
-        val = str(z.get(key) or "").strip()
-        if not val or val.startswith("YOUR_"):
-            console.print(f"[red]zotero.{key} not configured in config.yaml[/red]")
-            sys.exit(1)
+    z = _web_zotero_settings()
+    if not _valid_web_library_id(z["library_id"]):
+        console.print("[red]Set zotero.library_id to the numeric Web API library ID in config.yaml.[/red]")
+        sys.exit(1)
+    if not z["api_key"] or z["api_key"].startswith("YOUR_"):
+        console.print("[red]Set LIT_ZOTERO_WEB_API_KEY or configure zotero.api_key.[/red]")
+        sys.exit(1)
     return z
 
 
 def has_web_credentials() -> bool:
     """Whether Zotero Web API credentials are explicitly configured."""
-    settings = load(optional=True).get("zotero", {})
-    values = (str(settings.get(key) or "").strip() for key in ("library_id", "api_key"))
-    return all(value and not value.startswith("YOUR_") for value in values)
+    settings = _web_zotero_settings()
+    key = settings["api_key"]
+    return _valid_web_library_id(settings["library_id"]) and bool(key) and not key.startswith("YOUR_")
 
 
 def people() -> dict:

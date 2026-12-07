@@ -12,7 +12,7 @@ from urllib.parse import quote, unquote
 import requests
 
 from lit import inbox
-from lit.core import config
+from lit.core import config, s2_client
 from lit.core.crossref import _strip_doi_prefix
 
 
@@ -67,8 +67,8 @@ def _author_papers(author_id: str, headers: dict, papers: list[dict]) -> str | N
     offset = 0
     for _ in range(_S2_MAX_PAGES):
         try:
-            response = requests.get(url, headers=headers, timeout=(5, 15), params={
-                "fields": "externalIds,title,year,publicationDate,url",
+            response = s2_client.get(url, headers=headers, timeout=(5, 15), params={
+                "fields": "externalIds,title,abstract,year,publicationDate,url",
                 "limit": _S2_PAGE_SIZE,
                 "offset": offset,
             })
@@ -83,16 +83,16 @@ def _author_papers(author_id: str, headers: dict, papers: list[dict]) -> str | N
             if not isinstance(paper, dict):
                 continue
             external_ids = paper.get("externalIds")
-            if isinstance(external_ids, dict) and external_ids.get("DOI"):
-                papers.append({
-                    "doi": external_ids["DOI"],
-                    "title": paper.get("title"),
-                    "year": paper.get("year"),
-                    "url": paper.get("url"),
-                    "publication_date": paper.get("publicationDate"),
-                    "source": "Semantic Scholar",
-                    "reason": f"Listed on Semantic Scholar author profile {author_id}.",
-                })
+            papers.append({
+                "doi": external_ids.get("DOI") if isinstance(external_ids, dict) else None,
+                "title": paper.get("title"),
+                "abstract": paper.get("abstract"),
+                "year": paper.get("year"),
+                "url": paper.get("url"),
+                "publication_date": paper.get("publicationDate"),
+                "source": "Semantic Scholar",
+                "reason": f"Listed on Semantic Scholar author profile {author_id}.",
+            })
 
         next_offset = data.get("next")
         if next_offset is None:
@@ -103,7 +103,7 @@ def _author_papers(author_id: str, headers: dict, papers: list[dict]) -> str | N
     return f"Semantic Scholar author {author_id} reached the per-profile page limit."
 
 
-def _fetch_author(profile: dict, limit: int) -> tuple[list[dict], str | None]:
+def _fetch_author_papers(profile: dict) -> tuple[list[dict], str | None]:
     author_ids = _author_ids(profile)
     settings = config.load(optional=True).get("semantic_scholar") or {}
     api_key = os.getenv("SEMANTIC_SCHOLAR_API_KEY") or settings.get("api_key", "")
@@ -123,6 +123,11 @@ def _fetch_author(profile: dict, limit: int) -> tuple[list[dict], str | None]:
     if not finished and not papers:
         raise RuntimeError(coverage_error or "Semantic Scholar was unavailable.")
 
+    return papers, coverage_error
+
+
+def _fetch_author(profile: dict, limit: int) -> tuple[list[dict], str | None]:
+    papers, coverage_error = _fetch_author_papers(profile)
     papers.sort(key=lambda p: (str(p.get("year") or ""), str(p.get("publication_date") or "")), reverse=True)
     # The limit counts papers, so overlap across author profiles does not consume it.
     selected_dois = set()
@@ -142,38 +147,43 @@ def _doi(value: object) -> str:
     return doi if _DOI.fullmatch(doi) else ""
 
 
+def _record_candidates(connection, watch_id: str, papers: list[dict], now: str) -> list[str]:
+    found_ids = []
+    for paper in papers:
+        doi = _doi(paper.get("doi"))
+        if not doi:
+            continue
+        candidate_id = f"doi:{doi}"
+        source = paper.get("source") or "Author watch"
+        title = paper.get("title") or ""
+        year = paper.get("year")
+        url = paper.get("url")
+        created = connection.execute(
+            "INSERT INTO candidates (id, doi, title, year, url, source, first_seen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+            (candidate_id, doi, title, year, url, source, now),
+        ).rowcount
+        if created:
+            found_ids.append(candidate_id)
+        else:
+            connection.execute(
+                "UPDATE candidates SET title = COALESCE(NULLIF(title, ''), ?), "
+                "year = COALESCE(year, ?), url = COALESCE(url, ?) WHERE id = ?",
+                (title, year, url, candidate_id),
+            )
+        connection.execute(
+            "INSERT INTO candidate_matches (candidate_id, watch_id, source, reason) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT DO NOTHING",
+            (candidate_id, watch_id, source, paper.get("reason") or "Matched this author watch."),
+        )
+    return found_ids
+
+
 def _record_run(watch_id: str, papers: list[dict], status: str, error: str | None, path: str | Path | None) -> list[str]:
     """Save candidates and the outcome of their watch in one transaction."""
-    found_ids = []
     now = inbox._timestamp()
     with inbox._connect(path) as connection:
-        for paper in papers:
-            doi = _doi(paper.get("doi"))
-            if not doi:
-                continue
-            candidate_id = f"doi:{doi}"
-            source = paper.get("source") or "Author watch"
-            title = paper.get("title") or ""
-            year = paper.get("year")
-            url = paper.get("url")
-            created = connection.execute(
-                "INSERT INTO candidates (id, doi, title, year, url, source, first_seen) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-                (candidate_id, doi, title, year, url, source, now),
-            ).rowcount
-            if created:
-                found_ids.append(candidate_id)
-            else:
-                connection.execute(
-                    "UPDATE candidates SET title = COALESCE(NULLIF(title, ''), ?), "
-                    "year = COALESCE(year, ?), url = COALESCE(url, ?) WHERE id = ?",
-                    (title, year, url, candidate_id),
-                )
-            connection.execute(
-                "INSERT INTO candidate_matches (candidate_id, watch_id, source, reason) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT DO NOTHING",
-                (candidate_id, watch_id, source, paper.get("reason") or "Matched this author watch."),
-            )
+        found_ids = _record_candidates(connection, watch_id, papers, now)
         connection.execute(
             "UPDATE watches SET last_run = ?, last_status = ?, last_error = ? WHERE id = ?",
             (now, status, error, watch_id),
