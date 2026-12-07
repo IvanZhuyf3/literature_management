@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from lit import cli, watch
 from lit.core.zotero_local import LocalZotero, ZoteroLocalError
-from lit.fulltext import FullTextRequest, acquire_full_text
+from lit.fulltext import FullTextRequest, FullTextResult, acquire_full_text
 from lit.library import Library, LibraryUnavailable
 
 
@@ -152,6 +152,36 @@ class ManagementFlowChecks(unittest.TestCase):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
             cli.main(["quick", DOI])
         self.assertEqual(error.exception.code, 2)
+
+    def test_public_fetch_cli_accepts_arxiv_without_touching_zotero(self):
+        reference = "1706.03762"
+        result_path = self.root / "arxiv.pdf"
+        provider = Mock()
+        provider.acquire.return_value = FullTextResult("found", result_path, "arXiv")
+        with (
+            patch("lit.fulltext.OpenFullTextProvider", return_value=provider) as constructor,
+            patch("lit.library.Library", side_effect=AssertionError("Bare arXiv ID required Zotero")),
+        ):
+            code, result = self.call("library", "fetch", reference, "--output-dir", str(self.root))
+        self.assertEqual(code, 0)
+        self.assertEqual(result["path"], str(result_path))
+        self.assertEqual(result["source"], "arXiv")
+        constructor.assert_called_once_with(self.root)
+        provider.acquire.assert_called_once_with(FullTextRequest(url=reference))
+
+    def test_public_fetch_cli_passes_zotero_identity_and_reports_missing_open_copy(self):
+        provider = Mock()
+        provider.acquire.return_value = FullTextResult("not_found")
+        entry = {"doi": DOI, "title": PAPER["title"], "url": f"https://doi.org/{DOI}"}
+        with (
+            patch("lit.fulltext.OpenFullTextProvider", return_value=provider),
+            patch("lit.library.Library") as library,
+        ):
+            library.return_value.show.return_value = entry
+            code, result = self.call("library", "fetch", "PAPER222")
+        self.assertEqual((code, result["status"], result["path"]), (1, "not_found", None))
+        provider.acquire.assert_called_once_with(FullTextRequest(doi=DOI, title=entry["title"], url=entry["url"]))
+        library.return_value.save.assert_not_called()
 
     def test_desktop_write_authorization_is_opt_in_and_never_reused(self):
         session = Mock()

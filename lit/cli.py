@@ -61,6 +61,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("source", help="DOI 或论文网页链接")
     add.add_argument("--collection", help="Zotero 集合 key、名称或完整路径")
     add.add_argument("--authorize", action="store_true", help="需要写入时，请 Zotero 桌面端弹出授权窗口")
+    fetch = _command(library, "fetch", _library_fetch, "从 OA 或 arXiv 取得并核验 PDF")
+    fetch.add_argument("paper", help="DOI、Zotero 条目 key 或 arXiv 标识")
+    fetch.add_argument("--title", help="直接查询时提供已知的可信题名")
+    fetch.add_argument("--output-dir", type=Path, help="保存核验通过的 PDF 到指定目录")
     attach = _command(library, "attach", _library_attach, "核验并挂载给定的本地 PDF")
     attach.add_argument("paper", help="DOI 或 Zotero 条目 key")
     attach.add_argument("file", type=Path, help="本地 PDF 路径")
@@ -143,6 +147,27 @@ def _library_add(args):
     from lit.library import Library
 
     return Library(authorize=args.authorize).save(args.source, collection=args.collection)
+
+
+def _library_fetch(args):
+    from lit.fulltext import FullTextRequest, OpenFullTextProvider, acquire_full_text
+    from lit.library import Library, _doi_from_reference
+
+    reference = args.paper.strip()
+    if re.fullmatch(r"[a-zA-Z0-9]{8}", reference):
+        paper = Library().show(reference)
+        request = FullTextRequest(
+            doi=paper.get("doi") or None,
+            title=paper.get("title") or args.title or "",
+            url=paper.get("url") or None,
+        )
+    else:
+        request = FullTextRequest(doi=_doi_from_reference(reference) or None, title=args.title or "", url=reference)
+    result = acquire_full_text(request, OpenFullTextProvider(args.output_dir))
+    return {
+        "status": result.status, "reference": reference, "doi": request.doi,
+        "path": str(result.path) if result.path else None, "source": result.source, "error": result.error,
+    }
 
 
 def _library_attach(args):
@@ -243,4 +268,4 @@ def main(argv=None) -> int:
     except (LibraryError, ValueError, KeyError, OSError, sqlite3.Error) as exc:
         result = {"status": "failed", "error": str(exc)}
     _print_result(args, result)
-    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found"})
+    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found", "not_configured"})

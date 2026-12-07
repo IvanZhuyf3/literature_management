@@ -4,12 +4,16 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 import requests
+
+from lit.core.config import USER_ROOT
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +25,7 @@ class OpenAccessResult:
     version: str | None = None
     landing_urls: tuple[str, ...] = ()
     lookup_succeeded: bool = False
+    lookup_error: str | None = None
 
 
 def web_url(value: object) -> str | None:
@@ -41,7 +46,7 @@ def download_directory(config: dict) -> Path:
     configured_path = (config.get("download") or {}).get("temp_dir")
     if configured_path:
         return Path(os.path.expandvars(configured_path)).expanduser()
-    return Path.home() / "Downloads" / "literature-agent"
+    return USER_ROOT / "Downloads" / "literature-agent"
 
 
 def download_pdf(
@@ -50,15 +55,21 @@ def download_pdf(
     out_dir: Path,
     source: str,
     *,
-    api_key: str = "",
-    user_agent: str = "LiteratureSkill/1.0",
+    accept_pdf: Callable[[Path], bool] | None = None,
 ) -> Path | None:
-    """Download and validate a candidate before writing it to the working directory."""
-    headers = {"Accept": "application/pdf", "User-Agent": user_agent}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    """Transfer a candidate into staging and publish it only after validation."""
+    safe_doi = re.sub(r"[^\w.-]", "_", doi)[:30]
+    digest = sha256(doi.casefold().encode("utf-8")).hexdigest()[:24]
+    prefix = f"{source}_{safe_doi}_{digest}_"
     staging_path = None
+    reserved_path = None
     try:
+        if accept_pdf:
+            for candidate in out_dir.glob(f"{prefix}*.pdf"):
+                if candidate.is_file() and accept_pdf(candidate):
+                    return candidate
+
+        headers = {"Accept": "application/pdf", "User-Agent": "LiteratureSkill/1.0"}
         response = requests.get(url, headers=headers, timeout=(5, 30))
         if response.status_code != 200:
             logger.debug("%s PDF request returned HTTP %s", source, response.status_code)
@@ -70,18 +81,25 @@ def download_pdf(
             return None
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        safe_doi = re.sub(r'[^\w.-]', '_', doi)[:60]
         with NamedTemporaryFile(
-            dir=out_dir, prefix=f"{source}_{safe_doi}_", suffix=".part", delete=False
+            dir=out_dir, prefix=prefix, suffix=".part", delete=False
         ) as handle:
             staging_path = Path(handle.name)
             handle.write(content)
-        return staging_path.replace(staging_path.with_suffix(".pdf"))
+        if accept_pdf and not accept_pdf(staging_path):
+            return None
+        with NamedTemporaryFile(dir=out_dir, prefix=prefix, suffix=".pdf", delete=False) as handle:
+            reserved_path = Path(handle.name)
+        pdf_path = staging_path.replace(reserved_path)
+        reserved_path = None
+        return pdf_path
     except (requests.RequestException, OSError) as exc:
         logger.debug("%s PDF transfer failed (%s)", source, type(exc).__name__)
-        if staging_path:
-            try:
-                staging_path.unlink(missing_ok=True)
-            except OSError:
-                logger.debug("%s could not clean up the incomplete transfer", source)
         return None
+    finally:
+        for temporary_path in (staging_path, reserved_path):
+            if temporary_path:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.debug("%s could not clean up the incomplete transfer", source)

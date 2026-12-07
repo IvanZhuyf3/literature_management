@@ -20,7 +20,8 @@ description: |
 - 用户提供 DOI 或论文链接并要求收藏时，使用 `library add <输入> [--collection <集合>] --json`。
 - 找库内文献用 `library find <词> [--collection <集合>] --json`。用 `library show <DOI或条目键> --json` 查看单篇书目和附件。
 - 整理研究问题用 `research brief <问题> [--collection <集合>] --json`。写 Markdown 可传 `--output <新路径>`。引用时保留 DOI 或条目键，区分摘要摘录、题名信息和没有证据的内容。
+- 用户明确要求取得公开 PDF 时，用 `library fetch <DOI、条目键或 arXiv ID> --json`。只把 `found` 和对应的本地 `path` 算作成功，区分 `not_found` 与 `failed`。若用户限定试跑此命令，按命令结果报告。
 - 文献库只读检查用 `library audit [--collection <集合>] --json`。
 - 用户指定本地 PDF 时用 `library attach <DOI或条目键> <PDF路径> --json`。二维码用 `library qr <DOI或条目键> [--output-dir <目录>] --json`。
 
-全文获取接口默认为 `not_configured`。正常的追踪、收藏和简报可以用现有的书目及摘要完成。连接 Zotero 或查询来源失败时，保留错误及对应订阅或候选，和空结果分别报告。配置与状态路径见 [README](README.md)。
+正常的追踪、收藏和简报可以用现有的书目及摘要完成。公开全文通过独立的 `fetch` 步骤取得，带墙渠道预留后续接口。连接 Zotero 或查询来源失败时，保留错误及对应订阅或候选，和空结果分别报告。配置与状态路径见 [README](README.md)。

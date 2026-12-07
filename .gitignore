@@ -36,6 +36,7 @@ cache/mineru/
 verification/*.txt
 verification/refactor-cli-*.json
 verification/management-fixtures/
+verification/fulltext-fixtures/
 .batch.pid
 .batch.stop
 

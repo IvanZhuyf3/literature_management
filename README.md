@@ -29,6 +29,7 @@ run.bat research brief "stimulated Raman imaging" --collection "People/Delong Zh
 | `lit library find [检索词] [--collection 集合]` | 查找 Zotero 文献 |
 | `lit library show <DOI或条目键>` | 查看书目、摘要和附件 |
 | `lit library add <DOI或链接> [--collection 集合]` | 绕过候选收件箱，明确收藏已知论文 |
+| `lit library fetch <DOI、条目键或 arXiv ID> [--output-dir 目录]` | 从公开 OA 或 arXiv 取得经过核验的本地 PDF |
 | `lit library attach <DOI或条目键> <PDF路径>` | 核验并挂载一个已有的本地 PDF |
 | `lit library qr <DOI或条目键> [--output-dir 目录]` | 生成 DOI 二维码，默认写到当前目录 |
 | `lit library audit [--collection 集合]` | 只读检查书目数据 |
@@ -47,12 +48,24 @@ run.bat research brief "stimulated Raman imaging" --collection "People/Delong Zh
 
 `lit/watch.py` 查询文献来源，`lit/inbox.py` 保存候选和处理状态，`lit/library.py` 管理 Zotero 读写，`lit/research.py` 用已经取得的书目做简报。简报会区分题名匹配和摘要摘录，输出 DOI 或 Zotero 条目键。指定 `--output` 时会创建新文件。
 
-全文获取只通过 `lit/fulltext.py` 预留扩展接口，默认返回 `not_configured`。领域追踪、种子论文追踪、Deep Research 和 RAG 在后续迭代加入。现有作者档案与历史研究笔记沿用原位置。
+## 获取开放全文
+
+```bat
+run.bat library fetch 10.1371/journal.pmed.0020124 --json
+run.bat library fetch 1706.03762 --json
+run.bat library attach <DOI或条目键> <已保存的PDF路径>
+```
+
+`fetch` 显式调用 `lit/fulltext.py` 的公开来源。传 DOI 或 arXiv ID 时可独立于 Zotero 运行。传条目键时从 Zotero 取 DOI、题名和链接核验。直接输入 DOI 时可给出已确认的 `--title`，需要补充题名时程序会按同一 DOI 查 Crossref。`found` 返回已核验文件和来源，`not_found` 表示当前公开渠道没有可用副本，`failed` 表示查询或文件核验失败。默认保存到 `Downloads/literature-agent`，可通过配置或 `--output-dir` 覆盖。同一目录下已核验的文件可以复用。得到 PDF 后按需运行 `library attach`，挂载仍使用单独授权的本地 Zotero 写入。
+
+OA 查询使用 OpenAlex，并可在配置联系邮箱后尝试 Unpaywall。OpenAlex key 可通过 `OPENALEX_API_KEY` 提供，Unpaywall 邮箱可通过 `UNPAYWALL_EMAIL` 提供。日常追踪和入库只操作书目与候选。带墙渠道保留扩展位置，当前未配置来源。
+
+领域追踪、种子论文追踪、Deep Research 和 RAG 在后续迭代加入。现有作者档案与历史研究笔记沿用原位置。
 
 ## 开发与验证
 
 ```bat
-python -m verification.management_flow_checks
+python -m unittest verification.management_flow_checks verification.fulltext_provider_checks
 ```
 
-已有下载方案与其验证记录保存在历史源码和 `references/` 中。新 CLI 的测试使用独立 SQLite 和受控的 Zotero 接口，不写入真实文献库。
+旧的逐出版商适配器和浏览器下载链已退役。旧验证脚本和资料保留，复跑时使用它们对应的历史版本，见 [验证说明](verification/README.md)。新 CLI 的测试使用独立 SQLite 和受控的 Zotero 接口，不写入真实文献库。

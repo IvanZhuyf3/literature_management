@@ -1,4 +1,4 @@
-"""Use Unpaywall's DOI lookup when OpenAlex lookup is unavailable."""
+"""Find and download public PDF copies listed by Unpaywall."""
 from __future__ import annotations
 
 import logging
@@ -17,12 +17,9 @@ logger = logging.getLogger(__name__)
 _UNPAYWALL_API = "https://api.unpaywall.org/v2"
 
 
-def try_unpaywall(doi: str, year: str | int | None = None) -> Path | None:
-    """Return a downloaded Unpaywall PDF for callers that only need its path."""
-    return try_unpaywall_with_details(doi).pdf_path
-
-
-def try_unpaywall_with_details(doi: str, *, accept_pdf: Callable[[Path], bool] | None = None) -> OpenAccessResult:
+def try_unpaywall_with_details(
+    doi: str, *, accept_pdf: Callable[[Path], bool] | None = None, output_dir: Path | None = None,
+) -> OpenAccessResult:
     doi = doi.strip()
     if not doi:
         return OpenAccessResult()
@@ -41,32 +38,38 @@ def try_unpaywall_with_details(doi: str, *, accept_pdf: Callable[[Path], bool] |
             params={"email": email},
             timeout=(5, 15),
         )
+        if response.status_code == 404:
+            return OpenAccessResult()
         if response.status_code != 200:
             logger.debug("Unpaywall DOI lookup returned HTTP %s", response.status_code)
-            return OpenAccessResult()
+            return OpenAccessResult(lookup_error=f"Unpaywall lookup returned HTTP {response.status_code}.")
         data = response.json()
     except (requests.RequestException, ValueError) as exc:
         logger.debug("Unpaywall DOI lookup failed (%s)", type(exc).__name__)
-        return OpenAccessResult()
+        return OpenAccessResult(lookup_error="Unpaywall lookup could not be completed.")
 
     if not isinstance(data, dict) or str(data.get("doi", "")).casefold() != doi.casefold():
         logger.debug("Unpaywall response did not identify the requested DOI")
-        return OpenAccessResult()
+        return OpenAccessResult(lookup_error="Unpaywall returned a work with a different DOI.")
 
-    candidates = [data.get("best_oa_location"), *(data.get("oa_locations") or [])]
+    if data.get("is_oa") is False:
+        return OpenAccessResult(lookup_succeeded=True)
+
+    locations = data.get("oa_locations")
+    candidates = [data.get("best_oa_location"), *(locations if isinstance(locations, list) else [])]
     candidates = [location for location in candidates if isinstance(location, dict)]
     landing_urls = tuple(dict.fromkeys(
         url for location in candidates if (url := web_url(location.get("url_for_landing_page")))
     ))
-    out_dir = download_directory(config)
+    out_dir = output_dir if output_dir is not None else download_directory(config)
     attempted_urls = set()
     for location in candidates:
         url = web_url(location.get("url_for_pdf"))
         if not url or url in attempted_urls:
             continue
         attempted_urls.add(url)
-        pdf_path = download_pdf(url, doi, out_dir, "unpaywall")
-        if pdf_path and (not accept_pdf or accept_pdf(pdf_path)):
+        pdf_path = download_pdf(url, doi, out_dir, "unpaywall", accept_pdf=accept_pdf)
+        if pdf_path:
             return OpenAccessResult(pdf_path, "Unpaywall", location.get("version"), landing_urls, True)
 
     return OpenAccessResult(landing_urls=landing_urls, lookup_succeeded=True)
