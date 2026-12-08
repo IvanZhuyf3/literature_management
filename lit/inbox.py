@@ -57,6 +57,13 @@ CREATE TABLE IF NOT EXISTS daily_write_attempts (
     started_at TEXT NOT NULL,
     recovered INTEGER NOT NULL DEFAULT 0 CHECK (recovered IN (0, 1))
 );
+CREATE TABLE IF NOT EXISTS daily_collection_routes (
+    doi TEXT NOT NULL REFERENCES daily_papers(doi),
+    watch_id TEXT NOT NULL REFERENCES watches(id),
+    collection_path TEXT NOT NULL,
+    item_key TEXT,
+    PRIMARY KEY (doi, watch_id)
+);
 """
 
 

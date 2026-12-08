@@ -40,7 +40,7 @@ run.bat library check-write --json
 
 配置模板为 `config.yaml.example`。Windows 用户配置文件是 `%LOCALAPPDATA%\literature_management\config.yaml`，其他平台为 `~/.literature_management/config.yaml`。用户配置覆盖仓库内配置，凭据环境变量优先。将 `zotero.library_type`、`zotero.library_id` 设为目标库。写权限可用 `library check-write --json` 检查。
 
-作者订阅使用档案中的 Semantic Scholar ID。可通过 `SEMANTIC_SCHOLAR_API_KEY` 提供查询额度。关注、候选和待推送记录默认保存在 Windows 的 `%LOCALAPPDATA%\literature_management\state.sqlite3`，其他平台用 `~/.literature_management/state.sqlite3`。可用 `LIT_STATE_PATH` 指定路径。试验使用独立 SQLite。
+作者订阅使用档案中的 Semantic Scholar ID。档案中的 `zotero_collection_path` 为每日入库和已匹配该作者的 `inbox save` 指定 Zotero 集合完整路径。可通过 `SEMANTIC_SCHOLAR_API_KEY` 提供查询额度。关注、候选和待推送记录默认保存在 Windows 的 `%LOCALAPPDATA%\literature_management\state.sqlite3`，其他平台用 `~/.literature_management/state.sqlite3`。可用 `LIT_STATE_PATH` 指定路径。试验使用独立 SQLite。
 
 研究者推荐用 OpenAlex 从关注作者近期论文提取细分主题，也可用 `--topic` 或配置 `recommendation.topics` 手动指定。只有身份经多篇 DOI 核验的研究者才参与推荐。最近十个完整年度的逐年引用前五和摘要证据使用 Semantic Scholar。
 

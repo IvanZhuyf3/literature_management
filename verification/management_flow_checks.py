@@ -78,6 +78,16 @@ class ManagementFlowChecks(unittest.TestCase):
         self.assertEqual(self.call("watch", "add", "author", "Fixture_Author")[0], 0)
         return self.call("watch", "run", WATCH)
 
+    def test_inbox_save_uses_the_matched_authors_configured_collection(self):
+        profile = {"name": "Fixture Author", "s2_ids": ["42"], "zotero_collection_path": "People/Fixture Author"}
+        with (patch.object(watch, "_load_profile", return_value=profile),
+              patch.object(watch, "_fetch_author", return_value=([PAPER], None))):
+            self.assertEqual(self.discover()[0], 0)
+            code, saved = self.call("inbox", "save", CANDIDATE)
+        self.assertEqual(code, 0)
+        self.assertEqual(saved["collection_paths"], ["People/Fixture Author"])
+        self.assertEqual(self.gateway.records[saved["item_key"]]["data"]["collections"], ["TESTT222"])
+
     def test_author_inbox_library_and_brief(self):
         with patch.object(watch, "_fetch_author", return_value=([PAPER], None)):
             code, outcome = self.discover()

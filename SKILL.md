@@ -1,7 +1,7 @@
 ---
 name: literature-skill
 description: |
-  跟踪作者新论文、收藏 Zotero 文献、生成双语论文简报并推荐研究者。支持按题名、DOI、作者或集合查看已有文献，从公开渠道取得 PDF，并生成 DOI 二维码。
+  跟踪作者新论文、收藏 Zotero 文献、生成保留英文术语的中文论文简报并推荐研究者。支持按题名、DOI、作者或集合查看已有文献，从公开渠道取得 PDF，并生成 DOI 二维码。
 ---
 
 # Literature Skill

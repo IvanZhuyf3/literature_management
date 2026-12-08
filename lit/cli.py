@@ -168,16 +168,29 @@ def _list_candidates(args):
 
 
 def _save_candidate(args):
-    from lit import inbox
-    from lit.library import Library
+    from lit import daily, inbox, watch
+    from lit.library import Library, LibraryError
 
     candidate = inbox.get_candidate(args.candidate_id)
     if candidate is None:
         raise ValueError(f"找不到候选 {args.candidate_id}")
-    result = Library().save(candidate, collection=args.collection)
+    matched_watches = set(candidate["watch_ids"])
+    collection_paths = [
+        daily.collection_path(watch._load_profile(entry["profile_name"]))
+        for entry in watch.list_watches() if entry["id"] in matched_watches and entry["kind"] == "author"
+    ]
+    destinations = list(dict.fromkeys(path for path in [*collection_paths, args.collection] if path))
+    library = Library()
+    primary, *additional = destinations or [None]
+    result = library.save(candidate, collection=primary)
     item_key = result["item_key"]
+    for path in additional:
+        membership = library.save(candidate, collection=path)
+        if membership["item_key"] != item_key:
+            raise LibraryError("Zotero returned different items while assigning the candidate's collections.")
     saved = inbox.mark_saved(args.candidate_id, item_key=item_key)
-    return {"status": "saved", "candidate": saved, "item_key": item_key, "library": result}
+    return {"status": "saved", "candidate": saved, "item_key": item_key,
+            "library": result, "collection_paths": destinations}
 
 
 def _dismiss_candidate(args):

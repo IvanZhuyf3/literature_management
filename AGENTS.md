@@ -27,6 +27,8 @@
 
 - 用 `uv` 管理 Python 3.12。Windows 通过 `setup.bat` 安装到 `%USERPROFILE%\venvs\literature_management`，通过 `run.bat` 执行。使用 Bash 时设置 `PYTHONIOENCODING=utf-8`。
 - 定时任务使用相同的关注列表和状态文件。测试用 `LIT_STATE_PATH` 或依赖注入隔离真实状态和 Zotero。
+- 作者档案可用 `zotero_collection_path` 指定每日入库的集合完整路径。已明确配置的集合全部需要确认归属。
+- 用户面向的文献介绍以中文组织，专业术语、原题名和缩写保留英文。同一内容讲一次。
 - 按来源状态区分无结果、部分覆盖和失败。摘要缺失时保留排名、出处和缺失说明。用户明确表示略过的候选不参与自动入库。
 - 每次写入的结果用 Web API 确认 DOI 和条目 key。重试从查重开始，SQLite 只有在确认成功后才记为入库。公开全文和挂载是显式的独立操作。
 - 运行 [回归验证](verification/README.md)，保留结果和复现资料，按逻辑工作单元提交。
