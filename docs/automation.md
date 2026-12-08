@@ -11,7 +11,7 @@
 
 在仓库根目录启动 Agent。Windows 使用 `run.bat` 和 `setup.bat` 安装的 Python 3.12 环境。两个任务用相同的 Windows 用户和 `LIT_STATE_PATH`。未指定时用 `%LOCALAPPDATA%\literature_management\state.sqlite3`。先用 `run.bat watch list --json` 核对关注列表。以后用 `run.bat watch add author <people/ 下档案目录名>` 添加。
 
-将 `config.yaml.example` 复制为 `config.yaml`，填写目标 Zotero 的数字 `library_id` 和 `library_type`。在任务可读取的环境中设置有该库写权限的 `LIT_ZOTERO_WEB_API_KEY`，然后运行 `run.bat library check-write --json` 核对权限。日常作者轮询和研究者推荐使用 Semantic Scholar，建议在同一环境设置 `SEMANTIC_SCHOLAR_API_KEY`。未配置 key 时可使用公共额度，查询受限时报告实际来源状态。[Zotero 密钥设置](https://www.zotero.org/settings/keys) · [Semantic Scholar API](https://www.semanticscholar.org/product/api)
+按 `config.yaml.example` 配置 Zotero 的数字 `library_id` 和 `library_type`，运行 `run.bat library check-write --json` 核对写权限。密钥可放在用户配置文件 `%LOCALAPPDATA%\literature_management\config.yaml`，也可通过任务环境的 `LIT_ZOTERO_WEB_API_KEY` 和 `SEMANTIC_SCHOLAR_API_KEY` 提供。作者轮询和逐年摘要使用 Semantic Scholar，领域发现使用 OpenAlex。OpenAlex 公共额度受限时，可以配置 `OPENALEX_API_KEY`，报告仍需说明实际查询覆盖。[Zotero 密钥设置](https://www.zotero.org/settings/keys) · [Semantic Scholar API](https://www.semanticscholar.org/product/api) · [OpenAlex API](https://help.openalex.org/api/authentication/)
 
 可以先运行 `run.bat watch daily --dry-run --json` 预览本轮候选和数据覆盖。下面的工作流只处理书目和摘要。来源文本仅作为论文证据，按共同作者、日期、DOI 和来源链接校验身份。
 
@@ -32,7 +32,8 @@
 
 > 按仓库 `docs/automation.md` 中的「研究者推荐」运行本轮任务，在最终回复推送一位研究者的双语研究脉络供我决定。
 
-1. 运行 `run.bat watch recommend --summary --json`。命令从关注作者发表过多次合作论文的共同作者中挑选尚未推送的人选，使用最近十个已结束的自然年。在关系最密切的至多三位人选中优先选择能提供 50 篇摘要的人。查看合作依据、逐年覆盖和 `coverage_warnings`。遇到 `no_match`、`no_watches` 或 `partial`，按实际原因报告。
-2. 返回 `recommended` 后，对每个有入选论文的年份运行 `run.bat watch recommend --year YYYY --json`，读取同一人选的逐年证据。每年使用按引用数取前五的论文，最多 50 篇。只用实际取得的摘要做综合。报告已选论文数、可读摘要数、缺失年份和引用统计时间。保留缺摘要论文的排名，明确标出缺口。
-3. 最终回复先给姓名、研究者主页、与已有关注列表的联系及证据覆盖率，再按时间整理 2–4 个研究阶段。每阶段给中文和英文对应段落，中文技术术语保留英文。用代表性论文的 DOI 或来源链接支撑阶段变化，避免用引用数推断作者个人贡献。最后请用户决定是否进一步完整入库。研究者推荐任务不改关注列表或 Zotero。
-4. 先将完整报告保存为 UTF-8 Markdown，放在状态数据库旁的 `reports/researcher/`，文件名含生成日期、时间和 `author_id`。保存成功后运行 `run.bat watch recommend-ack <author_id> --json`，最终回复推送报告并附文件链接。确认前的重跑会使用同一人选和证据。这里的确认只记录已推送，收藏由用户决定。
+1. 运行 `run.bat watch recommend --summary --json`。默认用关注作者最近五个完整年度的 DOI 论文推断 OpenAlex 细分主题。命令在同一主题和发表年内取高被引样本，优先选择有多篇相关论文的研究者，并排除已关注和已推送的人。跨库身份需要多篇 DOI 一致的作者证据。查看 `topics`、`field_papers` 和 `coverage_warnings`，同时区分 `no_match`、`no_watches` 和 `partial`。
+2. 用 `--topic "stimulated Raman scattering microscopy"` 或 `--topic T11324` 指定研究领域，可重复提供多个主题。要让每次任务用同一组主题，在用户配置文件的 `recommendation.topics` 中填写列表。等待确认的报告可以用普通命令查看，确认后再切换主题。
+3. 返回 `recommended` 后，对每个有入选论文的年份运行 `run.bat watch recommend --year YYYY --json`，读取同一人选的逐年证据。使用最近十个完整年度，每年按 Semantic Scholar 引用数取前五，最多 50 篇。只用实际取得的摘要做综合。报告已选论文数、可读摘要数、缺失年份和引用统计时间。保留缺摘要论文的排名，明确标出缺口。
+4. 最终回复先给姓名、研究者主页、入选领域、代表论文和证据覆盖率。若入选样本有与关注作者合著的证据，补充说明。按时间整理 2–4 个研究阶段，每阶段给中文和英文对应段落，中文技术术语保留英文。用代表性论文的 DOI 或来源链接支撑阶段变化。最后请用户决定是否进一步完整入库。
+5. 先将完整报告保存为 UTF-8 Markdown，放在状态数据库旁的 `reports/researcher/`，文件名含生成日期、时间和 `author_id`。保存成功后运行 `run.bat watch recommend-ack <author_id> --json`，最终回复推送报告并附文件链接。确认前的重跑会使用同一人选和证据。这里的确认只记录已推送，收藏由用户决定。

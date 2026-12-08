@@ -28,8 +28,8 @@ def paper(identifier, year, *, citations=0, title=None, authors=(), doi=None):
     }
 
 
-def two_shared(*authors):
-    return [paper(f"shared-{year}", year, authors=("10", *authors)) for year in (2024, 2025)]
+def seeds():
+    return [paper(f"seed-{year}", year, authors=("10",), doi=f"10.5555/seed-{year}") for year in (2024, 2025)]
 
 
 def complete_bibliography(prefix):
@@ -37,13 +37,16 @@ def complete_bibliography(prefix):
 
 
 class FixtureSource:
-    def __init__(self, bibliographies, *, missing=(), alternate=None):
+    def __init__(self, bibliographies, *, missing=(), alternate=None, ranked=None, identities=None):
         self.bibliographies = bibliographies
         self.missing = set(missing)
         self.alternate = alternate or {}
         self.paper_calls = []
         self.abstract_calls = []
         self.alternate_calls = []
+        self.discovery_calls = []
+        self.ranked = ranked if ranked is not None else [author for author in bibliographies if author not in {"10", "11", "12"}]
+        self.identities = identities or {}
 
     def papers(self, author_id):
         self.paper_calls.append(author_id)
@@ -60,6 +63,23 @@ class FixtureSource:
         self.alternate_calls.append([paper["paper_id"] for paper in papers])
         return self.alternate
 
+    def discover(self, **options):
+        self.discovery_calls.append(options)
+        candidates = [
+            {
+                "author_id": f"A{author}", "name": f"Researcher {author}", "url": f"https://openalex.org/A{author}",
+                "s2_fixture": self.identities.get(author, author), "field_papers": [{
+                    "doi": f"10.5555/field-{year}", "title": f"Spectroscopy paper {year}", "year": year,
+                    "citation_count": 29, "url": f"https://doi.org/10.5555/field-{year}",
+                } for year in (2023, 2024)],
+            }
+            for author in self.ranked
+        ]
+        return {
+            "status": "ok" if candidates else "no_match", "candidates": candidates,
+            "topics": [{"label": "Raman microscopy"}], "coverage": {}, "coverage_warnings": [],
+        }
+
 
 class ResearcherRecommendationChecks(unittest.TestCase):
     @classmethod
@@ -74,9 +94,30 @@ class ResearcherRecommendationChecks(unittest.TestCase):
         patcher = patch.object(watch, "_load_profile", side_effect=profiles.__getitem__)
         patcher.start()
         self.addCleanup(patcher.stop)
+        mocks = (
+            patch.object(recommend.config, "load", return_value={}),
+            patch.object(recommend.field_discovery, "rank_candidates", side_effect=self._discovery),
+            patch.object(recommend.field_identity, "resolve_identity", side_effect=self._identity),
+        )
+        for patcher in mocks:
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def _build(self, source):
-        return recommend.build_recommendation(path=self.path, today=TODAY, source=source)
+    @staticmethod
+    def _discovery(*, source, **options):
+        return source.discover(**options)
+
+    @staticmethod
+    def _identity(candidate, **options):
+        author_id = candidate["s2_fixture"]
+        if author_id is None:
+            return None
+        return {"author_id": author_id, "evidence": [], "followed_coauthorship": []}
+
+    def _build(self, source, topics=None):
+        return recommend.build_recommendation(
+            path=self.path, today=TODAY, source=source, topics=topics, field_source=source, identity_source=source,
+        )
 
     def _add_first(self):
         return watch.add_author("First", path=self.path)
@@ -89,18 +130,28 @@ class ResearcherRecommendationChecks(unittest.TestCase):
         self.assertEqual(self._build(Mock()).get("status"), "no_watches")
         self._assert_no_pending()
 
-    def test_requires_two_distinct_shared_papers_and_excludes_aliases(self):
+    def test_filters_followed_ids_and_unverified_identities_without_reading_their_bibliographies(self):
         self._add_first()
-        records = [paper("duplicate", 2025, authors=("10", "11", "20"), doi="10.5555/shared")]
-        source = FixtureSource({"10": records, "11": [paper("mirror", 2025, authors=("11", "20"), doi="10.5555/shared")]})
-        self.assertEqual(self._build(source)["status"], "no_match")
+        source = FixtureSource({"10": seeds(), "11": []}, ranked=["11", "30"], identities={"30": None})
+        self.assertEqual(self._build(source)["status"], "partial")
+        self.assertEqual(source.paper_calls, ["10", "11"])
         self._assert_no_pending()
+
+    def test_manual_topics_skip_author_seed_requests_even_without_watches(self):
+        source = FixtureSource({"20": [paper("field-20", 2025)]})
+        result = self._build(source, ["Raman microscopy", "T11324"])
+        self.assertEqual(result["researcher"]["author_id"], "20")
+        self.assertEqual(source.paper_calls, ["20"])
+        self.assertEqual(source.discovery_calls[0]["topics"], ["Raman microscopy", "T11324"])
+        self.assertEqual(source.discovery_calls[0]["profile_dois"], {})
+        self.assertEqual(self._build(source, ["another topic"])["status"], "pending")
+        self.assertEqual(self._build(source), result)
 
     def test_ranked_years_hold_ranks_and_report_missing_abstracts(self):
         before = self._add_first()
         cohort = [paper(f"p-{rank}", 2025, citations=rank, doi=f"10.5555/p-{rank}") for rank in range(6)]
         cohort += [paper("too-recent", 2026, citations=999), paper("undated", None, citations=999)]
-        source = FixtureSource({"10": two_shared("20"), "11": [], "20": cohort}, missing=("p-5",))
+        source = FixtureSource({"10": seeds(), "11": [], "20": cohort}, missing=("p-5",))
         result = self._build(source)
         self.assertEqual(result["researcher"]["author_id"], "20")
         self.assertEqual([year["year"] for year in result["years"]], list(range(2025, 2015, -1)))
@@ -110,26 +161,27 @@ class ResearcherRecommendationChecks(unittest.TestCase):
         self.assertEqual((result["evidence_status"], result["abstract_count"], result["undated_paper_count"]), ("partial", 4, 1))
         self.assertEqual(source.abstract_calls, [["p-5", "p-4", "p-3", "p-2", "p-1"]])
         self.assertIn("Abstract unavailable from the sources checked.", recommend.render_recommendation(result))
+        self.assertIn("## Field evidence", recommend.render_recommendation(result))
+        self.assertEqual(result["researcher"]["openalex_id"], "A20")
+        self.assertEqual(source.discovery_calls[0]["profile_dois"], {"First": ["10.5555/seed-2025", "10.5555/seed-2024"]})
         self.assertEqual(watch.list_watches(path=self.path), [before])
         self.assertEqual(inbox.list_candidates(path=self.path), [])
 
-    def test_complete_evidence_wins_over_more_relevant_sparse_candidate(self):
+    def test_higher_field_rank_wins_when_both_have_abstract_evidence(self):
         self._add_first()
-        watch.add_author("Second", path=self.path)
         source = FixtureSource({
-            "10": two_shared("20", "21"), "11": [],
-            "12": [paper("stronger", 2025, authors=("12", "20"))],
+            "10": seeds(), "11": [],
             "20": [paper("sparse", 2025)], "21": complete_bibliography("complete"),
         })
         result = self._build(source)
-        self.assertEqual((result["researcher"]["author_id"], result["evidence_status"], result["abstract_count"]), ("21", "complete", 50))
-        self.assertEqual(len(source.abstract_calls[1]), 50)
+        self.assertEqual((result["researcher"]["author_id"], result["evidence_status"], result["abstract_count"]), ("20", "partial", 1))
+        self.assertEqual(source.paper_calls, ["10", "11", "20"])
         self.assertFalse(source.alternate_calls)
 
-    def test_partial_fallback_favors_more_abstracts_and_adds_crossref_without_reranking(self):
+    def test_crossref_adds_missing_abstract_without_changing_rank(self):
         self._add_first()
         source = FixtureSource({
-            "10": two_shared("20", "21"), "11": [], "20": [paper("sparse", 2025)],
+            "10": seeds(), "11": [],
             "21": [paper("a", 2025, title="A", citations=9), paper("b", 2025, title="B", citations=9),
                    paper("c", 2025, title="C", citations=12, doi="10.5555/c")],
         }, missing=("c",), alternate={"c": "A DOI-matched Crossref abstract."})
@@ -143,7 +195,7 @@ class ResearcherRecommendationChecks(unittest.TestCase):
     def test_incomplete_seed_scan_keeps_results_from_complete_seeds(self):
         self._add_first()
         source = FixtureSource({
-            "10": two_shared("20"), "11": recommend.SourceUnavailable("Semantic Scholar request failed (429)."),
+            "10": seeds(), "11": recommend.SourceUnavailable("Semantic Scholar request failed (429)."),
             "20": [paper("complete-candidate", 2025)],
         })
         report = self._build(source)
@@ -174,7 +226,7 @@ class ResearcherRecommendationChecks(unittest.TestCase):
     def test_pending_payload_replays_then_ack_excludes_previous_author(self):
         self._add_first()
         source = FixtureSource({
-            "10": two_shared("20", "21"), "11": [], "20": [paper("p20", 2025)], "21": [paper("p21", 2025)],
+            "10": seeds(), "11": [], "20": [paper("p20", 2025)], "21": [paper("p21", 2025)],
         })
         initial = self._build(source)
         self.assertEqual(initial["researcher"]["author_id"], "20")
@@ -184,6 +236,7 @@ class ResearcherRecommendationChecks(unittest.TestCase):
         self.assertFalse(recommend.acknowledge_recommendation("999", path=self.path))
         self.assertTrue(recommend.acknowledge_recommendation("20", path=self.path))
         self.assertTrue(recommend.acknowledge_recommendation("20", path=self.path))
+        source.identities["20"] = "22"
         self.assertEqual(self._build(source)["researcher"]["author_id"], "21")
 
     def test_overlapping_builds_return_one_durable_pending_researcher(self):
@@ -196,7 +249,7 @@ class ResearcherRecommendationChecks(unittest.TestCase):
                     barrier.wait(timeout=5)
                 return super().papers(author_id)
 
-        left, right = [ConcurrentSource({"10": two_shared(identifier), "11": [], identifier: [paper("evidence", 2025)]})
+        left, right = [ConcurrentSource({"10": seeds(), "11": [], identifier: [paper("evidence", 2025)]})
                        for identifier in ("20", "21")]
         with ThreadPoolExecutor(max_workers=2) as pool:
             result_a, result_b = [job.result(timeout=10) for job in (pool.submit(self._build, left), pool.submit(self._build, right))]

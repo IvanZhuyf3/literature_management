@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     daily_ack = _command(watches, "daily-ack", _watch_daily_ack, "确认已整理进简报的论文")
     daily_ack.add_argument("dois", metavar="DOI", nargs="+", help="简报中已整理的 DOI")
     recommend = _command(watches, "recommend", _watch_recommend, "准备一位研究者的推荐与摘要证据")
+    recommend.add_argument("--topic", action="append", metavar="主题", help="指定领域关键词或 OpenAlex Topic ID，可重复")
     view = recommend.add_mutually_exclusive_group()
     view.add_argument("--summary", action="store_true", help="仅输出推荐资料与逐年覆盖率")
     view.add_argument("--year", type=int, help="仅输出指定年份的入选论文及摘要")
@@ -126,11 +127,12 @@ def _watch_daily_ack(args):
 def _watch_recommend(args):
     from lit import recommend
 
-    result = recommend.build_recommendation()
+    result = recommend.build_recommendation(topics=args.topic)
     if result.get("status") != "recommended":
         return result
     researcher = result["researcher"]
-    identity = {key: value for key, value in researcher.items() if key != "shared_papers"}
+    evidence_fields = {"shared_papers", "field_papers", "identity_evidence", "coauthorship"}
+    identity = {key: value for key, value in researcher.items() if key not in evidence_fields}
     if args.year is not None:
         years = [year for year in result["years"] if year["year"] == args.year]
         if not years:
@@ -144,7 +146,8 @@ def _watch_recommend(args):
             coverage["paper_count"] = len(papers)
             coverage["abstract_count"] = sum(bool(paper.get("abstract")) for paper in papers)
             years.append(coverage)
-        identity["shared_papers"] = researcher["shared_papers"][:5]
+        for key in evidence_fields & researcher.keys():
+            identity[key] = researcher[key][:5]
         return {**result, "researcher": identity, "years": years}
     return result
 
@@ -337,4 +340,4 @@ def main(argv=None) -> int:
     except (LibraryError, ValueError, KeyError, OSError, sqlite3.Error) as exc:
         result = {"status": "failed", "error": str(exc)}
     _print_result(args, result)
-    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found", "not_configured", "no_watches"})
+    return int(result.get("status") in {"failed", "unavailable", "partial", "not_found", "not_configured", "no_watches", "pending"})

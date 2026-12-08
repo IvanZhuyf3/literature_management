@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import requests
 
-from lit import inbox, watch
+from lit import field_discovery, field_identity, inbox, watch
 from lit.core import config, s2_client
 from lit.core.crossref import fetch_metadata
 from lit.research import _markdown
@@ -26,6 +26,9 @@ _FIELDS = "paperId,externalIds,title,year,citationCount,authors"
 _PAGE_SIZE = 100
 _PAGE_LIMIT = 12
 _CANDIDATE_LIMIT = 3
+_IDENTITY_LIMIT = 12
+_FIELD_YEAR_COUNT = 5
+_SEED_PAPERS_PER_PROFILE = 5
 _YEAR_COUNT = 10
 _PAPERS_PER_YEAR = 5
 _CROSSREF_LIMIT = 4
@@ -138,17 +141,29 @@ def _prepare_state(connection) -> None:
     connection.execute(_ONE_PENDING)
 
 
-def _outbox(path: str | Path | None) -> tuple[dict | None, set[str]]:
+def _outbox(path: str | Path | None) -> tuple[dict | None, set[str], set[str]]:
     with inbox._connect(path) as connection:
         _prepare_state(connection)
         pending = connection.execute("SELECT payload FROM researcher_recommendations WHERE status = 'pending'").fetchone()
-        known_ids = {row["author_id"] for row in connection.execute("SELECT author_id FROM researcher_recommendations")}
-        return (json.loads(pending["payload"]) if pending else None), known_ids
+        history = connection.execute(
+            "SELECT author_id, json_extract(payload, '$.researcher.openalex_id') AS openalex_id "
+            "FROM researcher_recommendations",
+        ).fetchall()
+        known_ids = {row["author_id"] for row in history}
+        openalex_ids = {row["openalex_id"] for row in history if row["openalex_id"]}
+        return (json.loads(pending["payload"]) if pending else None), known_ids, openalex_ids
 
 
 def _publish(report: dict, path: str | Path | None) -> dict:
     with inbox._connect(path) as connection:
         _prepare_state(connection)
+        connection.execute("BEGIN IMMEDIATE")
+        openalex_id = report["researcher"].get("openalex_id")
+        if openalex_id and connection.execute(
+            "SELECT 1 FROM researcher_recommendations WHERE status = 'acknowledged' "
+            "AND json_extract(payload, '$.researcher.openalex_id') = ?", (openalex_id,),
+        ).fetchone():
+            return {"status": "no_match", "reason": "The selected researcher was already acknowledged by another run."}
         connection.execute(
             "INSERT INTO researcher_recommendations (author_id, status, payload) VALUES (?, 'pending', ?) "
             "ON CONFLICT DO NOTHING",
@@ -214,21 +229,15 @@ def _followed_authors(path: str | Path | None) -> dict[str, set[str]]:
     return dict(followed)
 
 
-def _rank_researchers(
-    source: ResearcherSource, followed: dict[str, set[str]], excluded: set[str], first_year: int, last_year: int,
-) -> tuple[list[dict], int, list[str]]:
-    candidates = {}
+def _seed_profiles(
+    source: ResearcherSource, followed: dict[str, set[str]], first_year: int, last_year: int,
+) -> tuple[dict[str, list[str]], int, list[str]]:
+    samples = defaultdict(dict)
     scanned = 0
     warnings = []
     for followed_id, profiles in sorted(followed.items()):
         try:
-            papers = [
-                paper for paper in source.papers(followed_id)
-                if type(paper.get("year")) is int and first_year <= paper["year"] <= last_year
-            ]
-            for paper in papers:
-                if not isinstance(paper.get("authors"), list):
-                    raise IncompleteScan(f"Missing coauthorship on paper {_paper_id(paper)}.")
+            papers = source.papers(followed_id)
         except (IncompleteScan, SourceUnavailable) as exc:
             names = ", ".join(sorted(profiles))
             warnings.append(f"The scan for {names} (Semantic Scholar {followed_id}) was incomplete. {exc}")
@@ -236,34 +245,23 @@ def _rank_researchers(
         scanned += 1
         for paper in papers:
             reference = _paper_reference(paper)
-            for coauthor in paper["authors"]:
-                if not isinstance(coauthor, dict):
-                    continue
-                author_id = coauthor.get("authorId")
-                name = coauthor.get("name")
-                if not isinstance(author_id, str) or not _AUTHOR_ID.fullmatch(author_id) or author_id in excluded:
-                    continue
-                if not isinstance(name, str) or not name.strip():
-                    continue
-                candidate = candidates.setdefault(author_id, {"name": name.strip(), "profiles": set(), "papers": {}})
-                candidate["profiles"].update(profiles)
-                candidate["papers"].setdefault(_paper_key(reference), reference)
-
-    ranked = []
-    for author_id, candidate in candidates.items():
-        papers = sorted(candidate["papers"].values(), key=lambda paper: (-paper["year"], paper["paper_id"]))
-        if len(papers) >= 2:
-            ranked.append({
-                "author_id": author_id, "name": candidate["name"], "source": _SOURCE,
-                "url": f"https://www.semanticscholar.org/author/{author_id}",
-                "shared_paper_count": len(papers), "followed_profiles": sorted(candidate["profiles"]),
-                "shared_papers": papers,
-            })
-    ranked.sort(key=lambda author: (
-        -len(author["followed_profiles"]), -author["shared_paper_count"],
-        -author["shared_papers"][0]["year"], author["author_id"],
-    ))
-    return ranked, scanned, warnings
+            doi, year = reference["doi"], reference["year"]
+            if not doi or type(year) is not int or not first_year <= year <= last_year:
+                continue
+            authors = paper.get("authors")
+            if not isinstance(authors, list) or not any(
+                isinstance(author, dict) and author.get("authorId") == followed_id for author in authors
+            ):
+                continue
+            citations = paper.get("citationCount")
+            strength = (year, citations if type(citations) is int else 0)
+            for profile in profiles:
+                samples[profile][doi] = max(strength, samples[profile].get(doi, strength))
+    profile_dois = {
+        profile: sorted(works, key=lambda doi: (-works[doi][0], -works[doi][1], doi))[:_SEED_PAPERS_PER_PROFILE]
+        for profile, works in sorted(samples.items())
+    }
+    return profile_dois, scanned, warnings
 
 
 def _evidence(source: ResearcherSource, author: dict, first_year: int, last_year: int) -> dict:
@@ -329,67 +327,122 @@ def _measure_evidence(evidence: dict) -> None:
 
 def build_recommendation(
     *, path: str | Path | None = None, today: date | None = None, source: ResearcherSource | None = None,
+    topics: list[str] | None = None, field_source: field_discovery.FieldSource | None = None,
+    identity_source: field_identity.PaperSource | None = None,
 ) -> dict:
-    """Reuse an unacknowledged report or produce one from recurring coauthorship."""
-    pending, shown = _outbox(path)
+    """Recommend a researcher from recent high-citation work in the selected fields."""
+    requested = topics
+    if requested is None:
+        settings = config.load(optional=True).get("recommendation") or {}
+        requested = settings.get("topics", [])
+    if not isinstance(requested, list) or any(not isinstance(topic, str) or not topic.strip() for topic in requested):
+        raise ValueError("Provide nonempty recommendation topics as a list of strings.")
+    requested = list(dict.fromkeys(topic.strip() for topic in requested))
+
+    pending, shown, shown_openalex = _outbox(path)
     if pending is not None:
+        if topics and requested != pending.get("requested_topics", []):
+            return {
+                "status": "pending",
+                "reason": "A recommendation is awaiting acknowledgment. Read it without --topic.",
+                "author_id": pending["researcher"]["author_id"],
+            }
         return pending
 
     last_year = (today or date.today()).year - 1
     first_year = last_year - _YEAR_COUNT + 1
+    field_start = last_year - _FIELD_YEAR_COUNT + 1
     try:
         followed = _followed_authors(path)
-        if not followed:
+        if not followed and not requested:
             return {"status": "no_watches", "reason": "No author watches are configured."}
         if source is None:
             source = SemanticScholarSource()
-        ranked, scanned, discovery_warnings = _rank_researchers(source, followed, shown | followed.keys(), first_year, last_year)
+        profile_dois, scanned, reasons = _seed_profiles(source, followed, field_start, last_year) if not requested else ({}, 0, [])
+        coverage = {"scanned": scanned, "total": len(followed) if not requested else 0}
+        if not profile_dois and not requested:
+            status = "partial" if reasons else "no_match"
+            return {
+                "status": status, "reason": "No recent, verified DOI seed papers were available to infer topics.",
+                "source": _SOURCE, "discovery_coverage": coverage, "coverage_warnings": reasons,
+            }
+        discovery = field_discovery.rank_candidates(
+            profile_dois=profile_dois, topics=requested, first_year=field_start, last_year=last_year, source=field_source,
+        )
     except (IncompleteScan, SourceUnavailable, OSError, ValueError) as exc:
         return {"status": "partial", "reason": str(exc), "source": _SOURCE}
-    coverage = {"scanned": scanned, "total": len(followed)}
-    if not ranked:
-        if discovery_warnings:
-            reason = "No recommendation could be established from the completed author scans."
-            return {"status": "partial", "reason": reason, "source": _SOURCE,
-                    "discovery_coverage": coverage, "coverage_warnings": discovery_warnings}
-        return {"status": "no_match", "reason": "No unshown researcher has two indexed shared papers in the period."}
 
-    reasons = discovery_warnings.copy()
-    best = None
+    reasons.extend(discovery.get("coverage_warnings", []))
+    context = {
+        "source": _SOURCE, "discovery_source": "OpenAlex", "discovery_strategy": "field",
+        "requested_topics": requested, "topics": discovery.get("topics", []),
+        "field_start_year": field_start, "field_end_year": last_year,
+        "discovery_coverage": coverage, "field_coverage": discovery.get("coverage", {}),
+        "coverage_warnings": reasons,
+    }
+    ranked = [candidate for candidate in discovery.get("candidates", []) if candidate["author_id"] not in shown_openalex]
+    if not ranked:
+        status = "partial" if discovery["status"] == "partial" or reasons else "no_match"
+        return {"status": status, "reason": "No unshown researcher was found in the sampled field records.", **context}
+
+    if identity_source is None:
+        identity_source = field_identity.SemanticScholarIdentitySource(headers=getattr(source, "headers", None))
     checked_authors = 0
-    for author in ranked[:_CANDIDATE_LIMIT]:
+    unverified = 0
+    excluded = set(followed) | shown
+    for candidate in ranked[:_IDENTITY_LIMIT]:
+        if checked_authors == _CANDIDATE_LIMIT:
+            break
+        try:
+            identity = field_identity.resolve_identity(candidate, followed_ids=followed, source=identity_source)
+        except field_identity.IdentitySourceUnavailable as exc:
+            reasons.append(str(exc))
+            break
+        if identity is None:
+            unverified += 1
+            continue
+        author_id = identity["author_id"]
+        if author_id in excluded:
+            continue
+        excluded.add(author_id)
+        checked_authors += 1
+        author = {
+            **candidate, "author_id": author_id, "openalex_id": candidate["author_id"],
+            "semantic_scholar_url": f"https://www.semanticscholar.org/author/{author_id}",
+            "identity_evidence": identity["evidence"], "coauthorship": [
+                {**match, "followed_profiles": sorted(followed[match["author_id"]])}
+                for match in identity["followed_coauthorship"]
+            ],
+        }
         try:
             evidence = _evidence(source, author, first_year, last_year)
+            missing = [paper for year in evidence["years"] for paper in year["papers"] if not paper["abstract"]]
+            alternate = source.alternate_abstracts(missing) if missing else {}
+            for paper in missing:
+                if abstract := alternate.get(paper["paper_id"]):
+                    paper["abstract"], paper["abstract_source"] = abstract, "Crossref"
+            _measure_evidence(evidence)
         except IncompleteScan as exc:
             reasons.append(str(exc))
             continue
         except SourceUnavailable as exc:
             reasons.append(str(exc))
             break
-        checked_authors += 1
-        if evidence["evidence_status"] == "complete":
-            best = author, evidence
-            break
-        if best is None or evidence["abstract_count"] > best[1]["abstract_count"]:
-            best = author, evidence
-    if best is not None:
-        author, evidence = best
-        missing = [paper for year in evidence["years"] for paper in year["papers"] if not paper["abstract"]]
-        alternate = source.alternate_abstracts(missing) if missing else {}
-        for paper in missing:
-            if abstract := alternate.get(paper["paper_id"]):
-                paper["abstract"], paper["abstract_source"] = abstract, "Crossref"
-        _measure_evidence(evidence)
         if evidence["abstract_count"]:
+            if unverified:
+                reasons.append(f"Higher-ranked candidates skipped after inconclusive cross-index identity checks: {unverified}.")
             return _publish({
-                "status": "recommended", "researcher": author, "source": _SOURCE,
+                "status": "recommended", "researcher": author, **context,
                 "as_of": inbox._timestamp(), "start_year": first_year, "end_year": last_year,
-                "discovery_coverage": coverage,
-                "evaluated_researcher_count": checked_authors, "coverage_warnings": reasons, **evidence,
+                "evaluated_researcher_count": checked_authors, **evidence,
             }, path)
-        reasons.append("No abstracts available for the selected ranked papers.")
-    return {"status": "partial", "reason": "No researcher had enough verified abstract evidence for a recommendation.",
-            "source": _SOURCE, "discovery_coverage": coverage, "coverage_warnings": reasons}
+        reasons.append(f"No abstracts available for the ranked papers of Semantic Scholar author {author_id}.")
+    if unverified:
+        reasons.append(f"Cross-index identity could not be verified for {unverified} researchers.")
+    return {
+        "status": "partial" if reasons or checked_authors else "no_match",
+        "reason": "No new researcher could be verified with ranked abstract evidence.", **context,
+    }
 
 
 def render_recommendation(report: dict) -> str:
@@ -399,9 +452,7 @@ def render_recommendation(report: dict) -> str:
     author = report["researcher"]
     lines = [
         f"# {_markdown(author['name'])}", "",
-        f"[{_SOURCE} author {author['author_id']}]({author['url']})", "",
-        f"{author['shared_paper_count']} shared papers with followed researchers in "
-        f"{report['start_year']}–{report['end_year']}.", "",
+        f"[{_SOURCE} author {author['author_id']}]({author.get('semantic_scholar_url', author['url'])})", "",
         f"{report['abstract_count']} abstracts for {report['selected_paper_count']} ranked papers "
         f"out of a target of {report['target_paper_count']}. "
         f"{_SOURCE} citation counts were retrieved on {report['as_of']}.", "",
@@ -413,10 +464,31 @@ def render_recommendation(report: dict) -> str:
         lines.extend([f"Completed {coverage['scanned']} of {coverage['total']} followed author scans.", ""])
     for reason in report["coverage_warnings"]:
         lines.extend([_markdown(reason), ""])
-    lines.extend(["## Coauthorship evidence", ""])
-    for paper in author["shared_papers"]:
-        lines.append(f"- [{_markdown(paper['title'] or 'Untitled indexed paper')}]({paper['url']}) ({paper['year']})")
-    lines.append("")
+    if report.get("discovery_strategy") == "field":
+        topics = ", ".join(_markdown(topic["label"]) for topic in report["topics"])
+        lines.extend([
+            "## Field evidence", "",
+            f"[OpenAlex author {author['openalex_id']}]({author['url']})",
+            f"Topics in {report['field_start_year']}–{report['field_end_year']}: {topics}.", "",
+        ])
+        for paper in author["field_papers"][:5]:
+            lines.append(
+                f"- [{_markdown(paper['title'] or 'Untitled indexed paper')}]({paper['url']}) "
+                f"({paper['year']}, {paper['citation_count']} OpenAlex citations)"
+            )
+        lines.append("")
+        if author["coauthorship"]:
+            lines.extend(["## Coauthorship on sampled papers", ""])
+            for match in author["coauthorship"]:
+                profiles = ", ".join(_markdown(profile) for profile in match["followed_profiles"])
+                lines.append(f"- {profiles} · {len(match['dois'])} shared papers")
+            lines.append("")
+    elif author.get("shared_papers"):
+        # An earlier recommendation may still be pending in the outbox.
+        lines.extend(["## Coauthorship evidence", ""])
+        for paper in author["shared_papers"]:
+            lines.append(f"- [{_markdown(paper['title'] or 'Untitled indexed paper')}]({paper['url']}) ({paper['year']})")
+        lines.append("")
     for year in report["years"]:
         lines.extend([f"## {year['year']}", ""])
         if not year["papers"]:

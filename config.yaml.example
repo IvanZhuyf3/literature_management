@@ -1,4 +1,4 @@
-# 如果要覆盖默认值，复制为 config.yaml。
+# 用户配置建议放在 %LOCALAPPDATA%/literature_management/config.yaml，其他系统用 ~/.literature_management/config.yaml。
 
 zotero:
   library_type: "user"
@@ -15,6 +15,10 @@ semantic_scholar:
 openalex:
   # 可选，也可以设置 OPENALEX_API_KEY 环境变量。
   api_key: ""
+
+recommendation:
+  # 留空时从关注作者近期论文提取领域。可填关键词或 OpenAlex Topic ID。
+  topics: []
 
 unpaywall:
   # 可选，设置联系邮箱后启用，也可以用 UNPAYWALL_EMAIL 环境变量。

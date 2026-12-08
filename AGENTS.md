@@ -16,7 +16,9 @@
 | `lit/watch.py` 与 `lit/core/s2_client.py` | 读取作者档案，查询并限速访问 Semantic Scholar |
 | `lit/inbox.py` | 持久化订阅、候选、命中依据和处理决定 |
 | `lit/daily.py` | 发现近期 DOI，排队、自动入库、重试和确认待推送论文 |
-| `lit/recommend.py` | 按合作关系发现研究者，保存逐年引用排名和摘要证据，记录已推送的人选 |
+| `lit/field_discovery.py` | 从关注作者论文提取 OpenAlex 主题，采样领域高被引论文并排序作者 |
+| `lit/field_identity.py` | 通过一致的论文 DOI 和作者名核验 OpenAlex 与 Semantic Scholar 的候选身份 |
+| `lit/recommend.py` | 排除已关注和已推送身份，保存逐年 Top 5 摘要证据和推送状态 |
 | `lit/library.py` | 普通读走 Local API。入库查重、同步版本校验、创建、集合更新和确认走 Web API |
 | `lit/research.py` | 按问题整理 Zotero 题名和摘要，保留 DOI 或条目 key |
 | `lit/fulltext.py` | 接入公开 OA 和 arXiv，验证本地 PDF 身份 |
