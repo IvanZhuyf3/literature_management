@@ -102,8 +102,7 @@ class LocalZotero:
 
     @classmethod
     def from_config(cls) -> LocalZotero:
-        config_path = config.skill_base() / "config.yaml"
-        settings = config.load().get("zotero", {}) if config_path.is_file() else {}
+        settings = config.load(optional=True).get("zotero") or {}
         library_id = str(settings.get("library_id") or "0")
         library_type = str(settings.get("library_type") or "user")
         if library_type == "user" and library_id == "YOUR_LIBRARY_ID":

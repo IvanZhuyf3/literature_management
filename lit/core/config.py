@@ -33,22 +33,54 @@ def skill_base() -> Path:
     return _SKILL_BASE
 
 
+def user_config_path() -> Path:
+    """Return the persistent per-user configuration outside the checkout."""
+    local_data = os.getenv("LOCALAPPDATA")
+    directory = Path(local_data) / "literature_management" if local_data else USER_ROOT / ".literature_management"
+    return directory / "config.yaml"
+
+
+def _read_yaml(path: Path) -> dict | None:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            settings = yaml.safe_load(stream)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError, yaml.YAMLError):
+        # A YAML parser error can include the line containing a credential.
+        raise ValueError(f"Could not read the configuration file at {path}.") from None
+    if settings is None:
+        return {}
+    if not isinstance(settings, dict):
+        raise ValueError(f"Expected a YAML settings mapping at {path}.")
+    return settings
+
+
+def _merge_settings(project: dict, local: dict) -> dict:
+    merged = project.copy()
+    for key, value in local.items():
+        previous = merged.get(key)
+        merged[key] = _merge_settings(previous, value) if isinstance(previous, dict) and isinstance(value, dict) else value
+    return merged
+
+
 def load(*, optional: bool = False) -> dict:
-    """Load the project's configuration. Optional consumers can use defaults."""
+    """Load project settings with overrides from the user's local configuration."""
     global _cache
     if _cache is not None:
         return _cache
 
-    config_path = skill_base() / "config.yaml"
-    if not config_path.exists():
+    project_path = skill_base() / "config.yaml"
+    local_path = user_config_path()
+    project = _read_yaml(project_path)
+    local = _read_yaml(local_path)
+    if project is None and local is None:
         if optional:
             return {}
-        console.print(f"[red]config.yaml not found at {config_path}[/red]")
-        console.print(f"  Copy config.yaml.example → config.yaml and fill in credentials.")
+        console.print(f"[red]Configuration was not found at {project_path} or {local_path}.[/red]")
         sys.exit(1)
 
-    with open(config_path, "r", encoding="utf-8") as f:
-        _cache = yaml.safe_load(f) or {}
+    _cache = _merge_settings(project or {}, local or {})
 
     return _cache
 
